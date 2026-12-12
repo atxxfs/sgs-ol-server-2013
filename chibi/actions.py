@@ -44,7 +44,7 @@ def forms(g, p):
             ("duanliang", not red and category(c.name) != "trick", "supply_shortage"),
             (
                 "shuangxiong",
-                hand and "shuangxiong" in p.turn and red != p.turn["shuangxiong"],
+                hand and "shuangxiong" in p.turn and red != (p.turn["shuangxiong"] in ("heart", "diamond")),
                 "duel",
             ),
         )
@@ -62,29 +62,13 @@ def forms(g, p):
                 yield Action("slash", (a, b), skill="spear")
             if p.has("luanji") and p.suit(a) == p.suit(b):
                 yield Action("archery_attack", (a, b), skill="luanji")
-    if p.has("longhun"):
-        for suit, name in (
-            ("heart", "peach"),
-            ("diamond", "fire_slash"),
-            ("club", "jink"),
-            ("spade", "nullification"),
-        ):
-            for cost in combinations(
-                [c for c in p.cards if p.suit(c) == suit], max(1, p.hp)
-            ):
-                yield Action(name, cost, skill="longhun")
-
-
-def permitted(p, a):
-    return all(category(c.name) not in p.turn.get("jilei", ()) for c in a.cards)
 
 
 def responses(g, p, names):
     return [
         a
         for a in forms(g, p)
-        if permitted(p, a)
-        and (a.name in names or (a.name in SLASH and "slash" in names))
+        if a.name in names or (a.name in SLASH and "slash" in names)
     ]
 
 
@@ -114,8 +98,6 @@ def legal_actions(g, p):
         else ()
     )
     for a in chain(forms(g, p), help_slash):
-        if not permitted(p, a):
-            continue
         n = a.name
 
         def with_targets(group):

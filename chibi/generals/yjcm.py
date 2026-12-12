@@ -143,10 +143,13 @@ def event(g, e, p, d):
             q.face_up = not q.face_up
     if e == "death" and p.has("huilei") and d["source"]:
         g.clear(d["source"], d["source"].cards)
-    if e == "lost" and p.alive and d["zone"] == "equip" and p.has("xuanfeng"):
-        q = g.target(p, "xuanfeng", g.others(p))
-        if q:
-            if g.distance(p, q) <= 1 and g.invoke(p, "xuanfeng_damage"):
-                g.damage(p, q)
-            else:
-                slash(g, p, q, Action("slash", skill="xuanfeng"))
+    if p.alive and p.has("xuanfeng") and (
+        e == "lost" and d["zone"] == "equip"
+        or e == "discarded" and p.turn.get("discarded_hand_count", 0) >= 2
+    ):
+        for i in range(2):
+            targets = [q for q in g.others(p) if q.cards]
+            q = g.target(p, "xuanfeng", targets, optional=(i == 0))
+            if q is None:
+                break
+            g.take_from(p, q, g.discard)

@@ -34,9 +34,7 @@ class Game:
         self.current = None
         self.pile = cards.deck(self.hulao)
         if self.hulao:
-            self.general_pool = tuple(row[0] for pkg in (standard, wind)
-                                      for row in pkg.GENERALS
-                                      if row[0] not in ("wuxingzhuge", "zhibasunquan"))
+            self.general_pool = tuple(row[0] for pkg in (standard, wind) for row in pkg.GENERALS)
         elif ruleset == "standard":
             self.pile = [c for c in self.pile if c.pack in ("standard_cards", "standard_ex_cards")]
             self.general_pool = tuple(row[0] for row in standard.GENERALS if not row[4])
@@ -129,6 +127,8 @@ class Game:
         for p, role in zip(self.players, roles):
             p.role = ROLES[role]
         self.lord = next(p for p in self.players if p.role == "lord")
+        for p in self.players:
+            p.lord = self.lord
         seat = self.players.index(self.lord)
         self.players[0], self.players[seat] = self.players[seat], self.players[0]
         self.state = "roles_assigned"
@@ -213,6 +213,8 @@ class Game:
             next(pile for pile in owner.piles.values() if card in pile).remove(card)
             zone = "pile"
         dest.append(card)
+        if owner.phase == "discard" and zone == "hand" and reason == "discard":
+            owner.turn["discarded_hand_count"] = owner.turn.get("discarded_hand_count", 0) + 1
         if owner.alive and zone == "equip" and card.name == "silver_lion":
             self.heal(owner, 1)
         self.emit("lost", owner, zone=zone, card=card, reason=reason, dest=dest)
@@ -259,7 +261,7 @@ class Game:
                 self.table.remove(c)
                 self.discard.append(c)
 
-    def distance(self, p, q):
+    def distance(self, p, q, *, without=None):
         if p is q:
             return 0
         seats = self.living
@@ -267,7 +269,7 @@ class Game:
         return max(
             1,
             min(d, len(seats) - d)
-            - ("offense" in p.equip)
+            - ("offense" in p.equip and p.equip["offense"] != without)
             + ("defense" in q.equip)
             - p.has("mashu")
             + q.has("feiying")
@@ -276,16 +278,16 @@ class Game:
             - len(p.piles.get("fields", ())),
         )
 
-    def reach(self, p):
+    def reach(self, p, *, without=None):
         weapon = p.equip.get("weapon")
-        return cards.WEAPONS[weapon.name] if weapon else 1
+        return cards.WEAPONS[weapon.name] if weapon and weapon != without else 1
 
     def judge(self, p, reason, good):
         c = self.take()
         self.table.append(c)
         for q in self.order():
-            for skill in ("guicai", "guidao", "jilve"):
-                if not q.has(skill) or (skill == "jilve" and not q.marks["bear"]):
+            for skill in ("guicai", "guidao"):
+                if not q.has(skill):
                     continue
                 opts = (
                     [x for x in q.cards if not q.red(x)]
@@ -298,8 +300,6 @@ class Game:
                     (q.hand if skill == "guidao" else self.discard).append(c)
                     self.move(q, x, self.table)
                     c = x
-                    if skill == "jilve":
-                        q.marks["bear"] -= 1
         self.table.remove(c)
         if p.has("tiandu") and self.invoke(p, "tiandu"):
             p.hand.append(c)
@@ -343,6 +343,7 @@ class Game:
             return
         if p.wearing("silver_lion") and not ignore:
             n = min(1, n)
+        nearby = bool(source and source.alive and self.distance(source, p) <= 1)
         self.emit("damage_done", p, source=source, amount=n)
         p.hp -= n
         self.history.append(
@@ -354,6 +355,7 @@ class Game:
                 "dealt",
                 source,
                 target=p,
+                nearby=nearby,
                 amount=n,
                 action=action,
                 nature=nature,
@@ -583,7 +585,7 @@ class Game:
     def hand_limit(self, p):
         return (
             max(0, p.hp)
-            + 2 * (p.has("juejing") or p.has("shenwei"))
+            + 2 * p.has("shenwei")
             + (
                 2 * sum(q.kingdom == "qun" for q in self.others(p))
                 if p.has("xueyi")
@@ -659,15 +661,7 @@ class Game:
                     self.play_action(p, a)
             elif phase == "discard":
                 count = max(0, len(p.hand) - self.hand_limit(p))
-                discarded = self.drop(
-                    p,
-                    count,
-                    [
-                        c
-                        for c in p.hand
-                        if cards.category(c.name) not in p.turn.get("jilei", ())
-                    ],
-                )
+                discarded = self.drop(p, count, p.hand)
                 self.emit("discarded", p, cards=discarded)
         self.emit("turn_end", p)
 

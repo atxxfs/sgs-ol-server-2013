@@ -103,11 +103,9 @@ def event(g, e, p, d):
             g, p, "haoshi_cards", p.hand, len(p.hand) // 2, len(p.hand) // 2
         ):
             g.move(p, c, q.hand)
-    if e == "damaged" and (p.has("fangzhu") or p.has("jilve") and p.marks["bear"]):
+    if e == "damaged" and p.has("fangzhu"):
         q = g.target(p, "fangzhu", g.others(p))
         if q:
-            if not p.has("fangzhu"):
-                p.marks["bear"] -= 1
             g.draw(q, p.lost)
             q.face_up = not q.face_up
     if e == "dealt":

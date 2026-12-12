@@ -7,9 +7,8 @@ GENERALS = [
     ("jiangwei", "shu", 4, False, False, False, "tiaoxin zhiji"),
     ("sunce", "wu", 4, False, False, True, "jiang hunzi suncezhiba"),
     ("erzhang", "wu", 3, False, False, False, "zhijian guzheng"),
-    ("caiwenji", "qun", 3, True, False, False, "beige duanchang guixiang"),
+    ("caiwenji", "qun", 3, True, False, False, "beige duanchang"),
     ("zuoci", "qun", 3, False, False, False, "huashen xinsheng"),
-    ("zuocif", "qun", 3, True, True, False, "huashen xinsheng"),
 ]
 
 from .common import active, choose_many, take_judgment, wake
@@ -92,7 +91,7 @@ def transform(g, p, required=False):
     from . import GENERALS, LORD_SKILLS
 
     forbidden = LORD_SKILLS | set(
-        "huashen xinsheng chujia guixiang niepan buqu luanwu zaoxian hunzi zhiji danji baiyin small yeyan greatyeyan mediumyeyan smallyeyan".split()
+        "huashen xinsheng niepan buqu luanwu zaoxian hunzi zhiji greatyeyan mediumyeyan smallyeyan".split()
     )
     opts = [
         (n, s) for n in p.forms for s in GENERALS[n][-1].split() if s not in forbidden
@@ -143,8 +142,6 @@ def qiaobian(g, p, ph, d):
 
 def event(g, e, p, d):
     if e == "initial":
-        if p.has("guixiang") and g.invoke(p, "guixiang"):
-            g.set_general(p, "sp_caiwenji", True)
         if p.has("huashen"):
             p.forms = []
             acquire(g, p, 2)
@@ -155,11 +152,12 @@ def event(g, e, p, d):
             wake(g, p, "zaoxian", len(p.piles["fields"]) >= 3, "jixi")
             if wake(g, p, "ruoyu", all(q.hp >= p.hp for q in g.living), "jijiang", 1):
                 g.heal(p)
-            if wake(g, p, "zhiji", not p.hand, "guanxing"):
+            if p.has("zhiji") and not p.marks["zhiji"] and not p.hand:
                 if p.lost and g.invoke(p, "zhiji_recover"):
                     g.heal(p)
                 else:
                     g.draw(p, 2)
+                wake(g, p, "zhiji", True, "guanxing")
             wake(g, p, "hunzi", p.hp == 1, "yingzi yinghun")
             if p.has("huashen"):
                 transform(g, p)
@@ -201,9 +199,13 @@ def event(g, e, p, d):
             if q.has("guzheng") and avail:
                 c = g.choose(q, "guzheng", avail, True)
                 if c:
-                    for x in avail:
-                        g.discard.remove(x)
-                        (p if x == c else q).hand.append(x)
+                    g.discard.remove(c)
+                    p.hand.append(c)
+                    rest = [x for x in avail if x != c]
+                    if rest and g.invoke(q, "guzheng_obtain", cards=tuple(rest)):
+                        for x in rest:
+                            g.discard.remove(x)
+                            q.hand.append(x)
     if e == "damaged":
         if p.has("xinsheng"):
             for _ in range(d["amount"]):

@@ -69,7 +69,6 @@ PRIORITY = {
     "great_yeyan": 9,
     "medium_yeyan": 6,
     "small_yeyan": 2.3,
-    "jilve": 0.4,
     "peach": 4.1,
     "dismantlement": 4.4,
     "snatch": 4.3,

@@ -17,6 +17,8 @@ def label(item):
 
 def local_choice(game, player, prompt, options, optional, context):
     print(f"{player.nickname} [{player.role}] {prompt}")
+    if "visible_cards" in context:
+        print("Visible cards: " + ", ".join(map(label, context["visible_cards"])))
     for i, option in enumerate(options, 1):
         print(f"{i}. {label(option)}")
     while True:

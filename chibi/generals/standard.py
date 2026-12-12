@@ -22,14 +22,10 @@ GENERALS = [
     ("zhouyu", "wu", 3, False, False, False, "yingzi fanjian"),
     ("daqiao", "wu", 3, True, False, False, "guose liuli"),
     ("luxun", "wu", 3, False, False, False, "qianxun lianying"),
-    ("sunshangxiang", "wu", 3, True, False, False, "chujia jieyin xiaoji"),
+    ("sunshangxiang", "wu", 3, True, False, False, "jieyin xiaoji"),
     ("huatuo", "qun", 3, False, False, False, "qingnang jijiu"),
     ("lubu", "qun", 4, False, False, False, "wushuang"),
-    ("diaochan", "qun", 3, True, False, False, "lijian biyue tuoqiao"),
-    ("zhibasunquan", "wu", 4, False, True, True, "zhiba jiuyuan"),
-    ("wuxingzhuge", "shu", 3, False, True, False, "superguanxing kongcheng"),
-    ("sujiang", "god", 5, False, True, False, ""),
-    ("sujiangf", "god", 5, True, True, False, ""),
+    ("diaochan", "qun", 3, True, False, False, "lijian biyue"),
 ]
 
 from .common import active, choose_many, peek
@@ -40,28 +36,18 @@ from ..model import Action
 def actions(g, p):
     for skill in (
         "zhiheng",
-        "zhiba",
         "rende",
         "kurou",
         "qingnang",
         "jieyin",
         "fanjian",
         "lijian",
-        "tuoqiao",
-        "xuwei",
     ):
         if not p.has(skill):
             continue
-        if skill not in ("kurou", "rende", "zhiba") and p.used[skill]:
+        if skill not in ("kurou", "rende") and p.used[skill]:
             continue
-        if skill in ("tuoqiao", "xuwei") and not p.used["change_costume"]:
-            yield active(skill)
-        if (
-            skill == "kurou"
-            or skill in ("zhiheng", "zhiba")
-            and p.cards
-            and p.used[skill] <= (p.lost if skill == "zhiba" else 0)
-        ):
+        if skill == "kurou" or skill == "zhiheng" and p.cards:
             yield active(skill)
         if skill == "lijian" and p.cards:
             males = [q for q in g.others(p) if not q.female]
@@ -88,7 +74,7 @@ def actions(g, p):
 
 def activate(g, p, s, ts):
     q = ts[0] if ts else p
-    if s in ("zhiheng", "zhiba"):
+    if s == "zhiheng":
         cost = choose_many(g, p, s, p.cards, 1, len(p.cards))
         g.clear(p, cost)
         g.draw(p, len(cost))
@@ -120,24 +106,17 @@ def activate(g, p, s, ts):
 
         g.drop(p, 1)
         duel(g, ts[0], ts[1], Action("duel", skill=s))
-    elif s in ("tuoqiao", "xuwei"):
-        p.used["change_costume"] += 1
-        g.set_general(p, "sp_diaochan" if s == "tuoqiao" else "diaochan")
     else:
         return False
     return True
 
 
 def event(g, e, p, d):
-    if e == "initial" and p.has("chujia") and g.invoke(p, "chujia"):
-        g.set_general(p, "sp_sunshangxiang", True)
     if e == "phase":
         ph = d["phase"]
         if ph == "start":
-            if (p.has("guanxing") or p.has("superguanxing")) and g.invoke(
-                p, "guanxing"
-            ):
-                peek(g, p, 5 if p.has("superguanxing") else min(5, len(g.living)))
+            if p.has("guanxing") and g.invoke(p, "guanxing"):
+                peek(g, p, min(5, len(g.living)))
             while p.has("luoshen") and g.invoke(p, "luoshen"):
                 c = g.judge(p, "luoshen", lambda c: not p.red(c))
                 if p.red(c):
@@ -146,8 +125,13 @@ def event(g, e, p, d):
                     g.discard.remove(c)
                     p.hand.append(c)
         if ph == "draw" and p.has("tuxi"):
-            targets = [q for q in g.others(p) if q.hand]
-            for q in choose_many(g, p, "tuxi", targets, 0, 2):
+            taken = set()
+            for _ in range(2):
+                targets = [q for q in g.others(p) if q.hand and q not in taken]
+                q = g.target(p, "tuxi", targets)
+                if q is None:
+                    break
+                taken.add(q)
                 g.take_from(p, q, p.hand, equip=False)
                 d["cancel"] = True
         if (
@@ -204,8 +188,15 @@ def event(g, e, p, d):
         for _ in range(d["amount"]):
             if g.invoke(p, "yiji"):
                 cards = g.take_many(2)
-                for c in cards:
-                    t = g.target(
-                        p, "yiji_give", g.living, friendly=True, optional=False
-                    )
-                    t.hand.append(c)
+                while cards and g.others(p):
+                    groups = [(c,) for c in cards]
+                    if len(cards) == 2:
+                        groups.append(tuple(cards))
+                    group = g.choose(p, "yiji_cards", groups, True, visible_cards=tuple(cards))
+                    if group is None:
+                        break
+                    t = g.target(p, "yiji_give", g.others(p), friendly=True, optional=False)
+                    for c in group:
+                        cards.remove(c)
+                        t.hand.append(c)
+                p.hand.extend(cards)

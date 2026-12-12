@@ -86,7 +86,7 @@ def event(g, e, p, d):
     ):
         c = g.judge(p, "shuangxiong", lambda c: True)
         take_judgment(g, p, c, p.hand)
-        p.turn["shuangxiong"] = p.red(c)
+        p.turn["shuangxiong"] = p.suit(c)
         d["cancel"] = True
     if e == "damaged" and p.has("jieming"):
         for _ in range(d["amount"]):

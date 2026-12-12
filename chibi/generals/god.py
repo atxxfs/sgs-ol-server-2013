@@ -15,12 +15,10 @@ GENERALS = [
     ("shenzhugeliang", "god", 3, False, False, False, "qixing kuangfeng dawu"),
     ("shencaocao", "god", 3, False, False, False, "guixin feiying"),
     ("shenlubu", "god", 5, False, False, False, "kuangbao wumou wuqian shenfen"),
-    ("shenzhaoyun", "god", 2, False, False, False, "juejing longhun"),
-    ("shensimayi", "god", 4, False, False, False, "renjie baiyin lianpo"),
 ]
 
 from itertools import combinations
-from .common import active, choose_many, wake
+from .common import active, choose_many
 from ..cards import DELAYED, category
 
 
@@ -34,11 +32,6 @@ def actions(g, p):
             yield active("wuqian", q)
     if p.has("shenfen") and p.marks["wrath"] >= 6 and not p.used["shenfen"]:
         yield active("shenfen")
-    if p.has("jilve") and p.marks["bear"]:
-        if not p.has("wansha"):
-            yield active("jilve_wansha")
-        if p.cards and not p.used["jilve_zhiheng"]:
-            yield active("jilve_zhiheng")
     if p.has("smallyeyan") and not p.marks["flame"]:
         for n in (1, 2, 3):
             for group in combinations(g.living, n):
@@ -54,7 +47,8 @@ def actions(g, p):
 def activate(g, p, s, ts):
     if s == "gongxin":
         q = ts[0]
-        c = g.choose(p, s, [c for c in q.hand if q.suit(c) == "heart"], True)
+        hearts = [c for c in q.hand if q.suit(c) == "heart"]
+        c = g.choose(p, s, [*hearts, None], True, target=q, visible_cards=tuple(q.hand))
         if c:
             g.move(
                 q,
@@ -76,14 +70,6 @@ def activate(g, p, s, ts):
             for q in g.others(p):
                 g.drop(q, 4, q.hand)
             p.face_up = not p.face_up
-    elif s.startswith("jilve_"):
-        p.marks["bear"] -= 1
-        if s == "jilve_wansha":
-            p.turn.setdefault("skills", set()).add("wansha")
-        else:
-            cost = choose_many(g, p, s, p.cards, 1, len(p.cards))
-            g.clear(p, cost)
-            g.draw(p, len(cost))
     elif s in ("greatyeyan", "mediumyeyan", "smallyeyan"):
         p.marks["flame"] = 1
         if s != "smallyeyan":
@@ -131,7 +117,6 @@ def event(g, e, p, d):
         ph = d["phase"]
         if ph == "start":
             clear_weather(g, p)
-            wake(g, p, "baiyin", p.marks["bear"] >= 4, "jilve")
         if ph == "draw" and p.has("shelie") and g.invoke(p, "shelie"):
             shown = g.take_many(5)
             for suit in dict.fromkeys(c.suit for c in shown):
@@ -156,8 +141,6 @@ def event(g, e, p, d):
                         g.move(p, c, g.discard)
                         q.marks[mark] += 1
                         p.weather.append((q, mark))
-    if e == "draw_count" and p.has("juejing"):
-        d["amount"] += p.lost
     if e == "after_draw" and p.has("qixing"):
         exchange(g, p)
     if (
@@ -170,9 +153,6 @@ def event(g, e, p, d):
                 p.marks["wrath"] -= 1
             else:
                 g.lose_hp(p)
-        if p.has("jilve") and p.marks["bear"] and g.invoke(p, "jilve_jizhi"):
-            p.marks["bear"] -= 1
-            g.draw(p, 1)
     if e in ("damaged", "dealt") and p.has("kuangbao"):
         p.marks["wrath"] += d["amount"]
     if e == "damage_done" and p.has("wuhun") and d["source"] and d["source"] is not p:
@@ -191,8 +171,6 @@ def event(g, e, p, d):
                     g.heal(q)
                 else:
                     g.lose_hp(q)
-    if e in ("discarded", "damaged") and p.has("renjie"):
-        p.marks["bear"] += len(d["cards"]) if e == "discarded" else d["amount"]
     if e == "death":
         clear_weather(g, p)
         if p.has("wuhun"):
@@ -207,9 +185,3 @@ def event(g, e, p, d):
                 good = lambda c: c.name in ("peach", "god_salvation")
                 if not good(g.judge(q, "wuhun", good)):
                     g.kill(q, None)
-        if d["source"] and d["source"].has("lianpo"):
-            d["source"].turn["lianpo"] = True
-    if e == "turn_end":
-        for q in g.living:
-            if q.turn.get("lianpo") and g.invoke(q, "lianpo"):
-                g.extra.append(q)

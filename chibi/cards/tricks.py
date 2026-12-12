@@ -42,6 +42,7 @@ def use(g, p, a):
         if n in ("amazing_grace", "god_salvation")
         else g.others(p)
         if n in GLOBAL
+        else a.targets if n == "iron_chain"
         else a.targets[:1] or (p,)
     )
     revealed = g.take_many(len(targets)) if n == "amazing_grace" else []

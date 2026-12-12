@@ -130,8 +130,6 @@ class SmartAI:
             return diff * (self.enemy(g, p, a) - self.enemy(g, p, b)) - (
                 abs(diff) if n == "dimeng" else 0
             )
-        if n in ("tuoqiao", "xuwei"):
-            return -1
         if n in (
             "rende",
             "huangtian",
@@ -192,6 +190,14 @@ class SmartAI:
 
             best = max(opts, key=quality)
             return best if quality(best) > 0 else None
+        if prompt == "gongxin":
+            return max((c for c in opts if c is not None), key=keep, default=None)
+        if prompt == "liuli":
+            return max(opts, key=lambda pair: (self.enemy(g, p, pair[1]), -keep(pair[0])))
+        if prompt == "yiji_cards":
+            if any(self.enemy(g, p, q) < 0 for q in g.others(p)):
+                return min(opts, key=lambda group: sum(map(keep, group)))
+            return None
         if isinstance(first, Action):
             if (
                 prompt in ("assist", "nullification_bad")
@@ -232,7 +238,7 @@ class SmartAI:
             score = lambda t: self.enemy(g, p, t) * (-1 if helpful else 1)
             t = max(opts, key=score)
             return t if not optional or score(t) > 0 else None
-        if prompt in ("guicai", "guidao", "jilve"):
+        if prompt in ("guicai", "guidao"):
             good = ctx["good"]
             desired = self.enemy(g, p, ctx["judge"]) < 0
             better = [c for c in opts if bool(good(c)) == desired]
@@ -261,8 +267,6 @@ class SmartAI:
                     "rende",
                     "qixing_take",
                     "zhiheng",
-                    "zhiba",
-                    "jilve_zhiheng",
                     "jujian",
                 )
                 and min(map(keep, opts)) >= 3
@@ -299,7 +303,7 @@ class SmartAI:
                     and (len(target.hand) > 1 or "armor" in target.equip)
                     else None
                 )
-            if prompt in ("qiaobian", "chujia", "guixiang"):
+            if prompt == "qiaobian":
                 return None
             if prompt == "weapon_recast":
                 return True if "weapon" in p.equip else None

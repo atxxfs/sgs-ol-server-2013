@@ -57,7 +57,7 @@ def make_lua(root):
     lua.execute(read(root, "lua/ai/intention-ai.lua"))
     lua.execute(read(root, "lua/ai/hulaoguan-ai.lua"))
     for filename, names in [
-        ("sp-ai", ["chujia","guixiang"]), ("thicket-ai", ["zaiqi"]),
+        ("thicket-ai", ["zaiqi"]),
         ("fire-ai", ["niepan"]), ("yjcm-ai", ["pojun"]),
         ("wind-ai", ["jushou"]), ("god-ai", ["shelie"]), ("mountain-ai", ["tuntian"]),
         ("standard-skill-ai", ["ice_sword"]),
@@ -138,12 +138,9 @@ def trace_filters(lua,names,mode):
 CASES = [
     ("shenlvbu1","weapon_recast","lord","other","blade"),
     ("shenlvbu1","weapon_recast","lord","other","armed_crossbow"),
-    ("sujiang","weapon_recast","other","lord","armed_blade"),
+    ("guanyu","weapon_recast","other","lord","armed_blade"),
     ("zhugeliang","draw_1v3","other","lord","empty"),
     ("zhugeliang","draw_1v3","other","lord","hand"),
-    ("sunshangxiang","chujia","other","lord","shu"),
-    ("sunshangxiang","chujia","other","lord","wei"),
-    ("caiwenji","guixiang","other","lord","wei"),
     ("menghuo","zaiqi","other","lord","lost1"),
     ("menghuo","zaiqi","other","lord","lost2"),
     ("pangtong","niepan","other","lord","no_peach"),
@@ -154,7 +151,7 @@ CASES = [
     ("caoren","jushou","other","lord","ordinary"),
     ("shenlumeng","shelie","other","lord","ordinary"),
     ("dengai","tuntian","other","lord","ordinary"),
-    ("sujiang","ice_sword","other","lord","enemy_armor"),
+    ("guanyu","ice_sword","other","lord","enemy_armor"),
 ]
 
 
@@ -165,11 +162,6 @@ def compare_choices(root,lua,mode):
         exclusive=prompt in ("weapon_recast","draw_1v3")
         if mode!="04_1v3" and exclusive or mode=="04_1v3" and general not in hulao_pool:
             continue
-        # Use a normal pool general for the equipment-only identity-game fixture.
-        if general=="sujiang" and not exclusive:
-            general="guanyu"
-        if mode=="04_1v3" and prompt=="chujia":
-            continue  # boss kingdom is fixed
         g=prepare(mode)
         p=g.lord if side=="lord" else next(q for q in g.players if q.role=="rebel")
         q=g.lord if p is not g.lord else g.players[1]

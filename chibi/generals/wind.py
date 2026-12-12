@@ -57,8 +57,7 @@ def event(g, e, p, d):
     if (
         e == "dealt"
         and p.has("kuanggu")
-        and d["target"].alive
-        and g.distance(p, d["target"]) <= 1
+        and d["nearby"]
     ):
         g.heal(p, d["amount"])
     if e == "responded" and d["action"].name == "jink" and p.has("leiji"):

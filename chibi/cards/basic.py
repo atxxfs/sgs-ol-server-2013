@@ -27,13 +27,15 @@ def slash(g, p, q, a, bonus=0):
         return
     if q.has("liuli") and q.cards:
         redirects = [
-            t
-            for t in g.others(q)
-            if t is not p and g.distance(q, t) <= g.reach(q) and targetable(p, t, a)
+            (cost, t)
+            for cost in q.cards for t in g.others(q)
+            if t is not p and targetable(p, t, a)
+            and g.distance(q, t, without=cost) <= g.reach(q, without=cost)
         ]
-        t = g.target(q, "liuli", redirects)
-        if t:
-            g.drop(q, 1)
+        choice = g.choose(q, "liuli", redirects, True, source=p)
+        if choice:
+            cost, t = choice
+            g.move(q, cost, g.discard, reason="discard")
             q = t
     if g.emit("targeted", q, source=p, action=a).get("cancel") or q.turn.get("zhichi"):
         return

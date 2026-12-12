@@ -34,9 +34,17 @@ class Player:
     turn: dict = field(default_factory=dict)
     used: Counter = field(default_factory=Counter)
     phase: str = "inactive"
+    lord: "Player | None" = field(default=None, repr=False)
 
     def has(self, name):
-        return name in self.skills or name in self.turn.get("skills", ())
+        if name in self.skills or name in self.turn.get("skills", ()):
+            return True
+        from .generals import LORD_SKILLS
+
+        return bool(
+            name in LORD_SKILLS and self.lord and self.lord is not self
+            and self.has("weidi") and self.lord.has(name)
+        )
 
     @property
     def cards(self):
