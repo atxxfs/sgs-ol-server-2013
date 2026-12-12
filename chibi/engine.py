@@ -21,7 +21,9 @@ class Transfiguration(Exception):
 
 
 class Game:
-    def __init__(self, mode="05p", seed=None):
+    def __init__(self, mode="05p", seed=None, *, ruleset="military"):
+        if ruleset not in ("standard", "military"):
+            raise ValueError("Unknown identity ruleset")
         self.mode = mode
         self.capacity = len(MODES[mode])
         self.hulao = mode == "04_1v3"
@@ -31,6 +33,15 @@ class Game:
         self.result = None
         self.current = None
         self.pile = cards.deck(self.hulao)
+        if self.hulao:
+            self.general_pool = tuple(row[0] for pkg in (standard, wind)
+                                      for row in pkg.GENERALS
+                                      if row[0] not in ("wuxingzhuge", "zhibasunquan"))
+        elif ruleset == "standard":
+            self.pile = [c for c in self.pile if c.pack in ("standard_cards", "standard_ex_cards")]
+            self.general_pool = tuple(row[0] for row in standard.GENERALS if not row[4])
+        else:
+            self.general_pool = tuple(n for n in GENERALS if n not in ("shenlvbu1", "shenlvbu2"))
         self.discard = []
         self.table = []
         self.shuffles = self.turns = 0
@@ -104,7 +115,7 @@ class Game:
         p.max_hp = hp + int(p.role == "lord" and not self.hulao)
         p.hp = p.max_hp if full else min(p.hp, p.max_hp)
 
-    def start(self):
+    def assign_roles(self, *, double_traitor=False):
         if (
             self.state != "lobby"
             or len(self.players) != self.capacity
@@ -112,20 +123,22 @@ class Game:
         ):
             raise ValueError("A full ready room is required")
         roles = list(MODES[self.mode])
+        if double_traitor and self.mode == "08p":
+            roles[roles.index("F")] = "N"
         self.rng.shuffle(roles)
         for p, role in zip(self.players, roles):
             p.role = ROLES[role]
         self.lord = next(p for p in self.players if p.role == "lord")
         seat = self.players.index(self.lord)
         self.players[0], self.players[seat] = self.players[seat], self.players[0]
-        pool = [name for name, row in GENERALS.items() if not row[4]]
-        if self.hulao:
-            pool = [
-                row[0]
-                for pkg in (standard, wind)
-                for row in pkg.GENERALS
-                if row[0] not in ("wuxingzhuge", "zhibasunquan")
-            ]
+        self.state = "roles_assigned"
+
+    def start(self):
+        if self.state == "lobby":
+            self.assign_roles()
+        if self.state != "roles_assigned":
+            raise ValueError("Game already started")
+        pool = list(self.general_pool)
         self.rng.shuffle(pool)
         for p in self.players:
             if self.hulao and p is self.lord:
@@ -138,7 +151,9 @@ class Game:
                 else:
                     choices = pool[: 3 if self.hulao else 5]
                 choice = self.choose(p, "general", choices)
-                if self.hulao or p is self.lord:
+                # In the smaller standard pool, unchosen offers must remain
+                # available so the last seats can still select a general.
+                if self.hulao or p is self.lord or len(self.general_pool) < self.capacity * 5:
                     pool.remove(choice)
                     self.rng.shuffle(pool)
                 else:

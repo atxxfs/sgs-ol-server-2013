@@ -3,6 +3,7 @@
 import argparse
 import getpass
 import logging
+import queue
 import socket
 import socketserver
 import struct
@@ -15,6 +16,8 @@ from cryptography.hazmat.decrepit.ciphers.modes import CFB
 from cryptography.hazmat.primitives.ciphers import Cipher, algorithms
 
 import accounts
+import lobby
+import player_profile
 
 
 HOST = "127.0.0.1"
@@ -51,10 +54,16 @@ SERVERSYS_SETTING_REP = 20231
 PRIVILEGED_IP_NTF = 20242
 MODEL_USER_COUNT_NTF = 20413
 MODEL_USER_COUNT_REQ = 20414
+FRIEND_USER_DETAIL_REQ = 20628
+USER_MONEY_NTF = 20801
 USER_GOODS_REQ = 20804
 USER_GOODS_REP = 20805
+USER_ACHIEVEMENTS_REQ = 20901
+USER_ACHIEVEMENTS_REP = 20902
 HEARTBEAT_REQ = 21102
 HEARTBEAT_REP = 21103
+USER_DETAIL_REQ = 21402
+USER_DETAIL_REP = 21403
 USER_BASE_INFO_REQ = 21404
 USER_BASE_INFO_REP = 21405
 SAVE_PERSONAL_SETTINGS_REQ = 21410
@@ -89,19 +98,6 @@ def read_text(field):
     return field.split(b"\0", 1)[0].decode("gbk")
 
 
-def encode_user_info(account):
-    # Fixed layout read by UserBaseData.Read at protocol version 232.
-    identity = struct.pack(
-        "<I40s4IBBH", account.id, account.nickname.encode("gbk"),
-        0, 0, 0, 0, 1, 1, 0,
-    )
-    stats = struct.pack("<9I3H2B", *([0] * 14))
-    avatar = struct.pack("<I64s3H", 0, b"", 0, 0, 0)
-    history = struct.pack("<3I?4I2H?I", 0, 0, 0, False, 0, 0,
-                          account.registered_at, 0, 0, 0, False, 0)
-    return identity + stats + avatar + history
-
-
 class PolicyHandler(socketserver.StreamRequestHandler):
     timeout = 5
 
@@ -116,6 +112,9 @@ class GatewayHandler(socketserver.StreamRequestHandler):
     def handle(self):
         self.account = None
         self.session_id = None
+        self.outgoing = queue.Queue(maxsize=256)
+        writer = threading.Thread(target=self.write_replies)
+        writer.start()
         reason = "disconnected"
         try:
             # The version must be set before the client decodes login replies.
@@ -140,6 +139,13 @@ class GatewayHandler(socketserver.StreamRequestHandler):
             reason = "database_error"
             LOG.exception("Gateway database operation failed")
         finally:
+            self.server.lobby.logout(self)
+            # Wake a blocked sender or reader when the other side has left.
+            with suppress(OSError):
+                self.request.shutdown(socket.SHUT_RDWR)
+            with suppress(queue.Full):
+                self.outgoing.put_nowait(None)
+            writer.join()
             if self.session_id:
                 try:
                     accounts.close_session(self.session_id, reason)
@@ -150,7 +156,19 @@ class GatewayHandler(socketserver.StreamRequestHandler):
                              self.account.username, reason)
 
     def reply(self, message_id, payload, user_id=0):
-        self.wfile.write(encode_packet(message_id, payload, user_id))
+        try:
+            self.outgoing.put_nowait(encode_packet(message_id, payload, user_id))
+        except queue.Full:
+            with suppress(OSError):
+                self.request.shutdown(socket.SHUT_RDWR)
+
+    def write_replies(self):
+        try:
+            while (packet := self.outgoing.get()) is not None:
+                self.wfile.write(packet)
+        except OSError:
+            with suppress(OSError):
+                self.request.shutdown(socket.SHUT_RDWR)
 
     def dispatch(self, message_id, payload):
         if message_id == CLIENT_LOGIN_REQ:
@@ -160,18 +178,47 @@ class GatewayHandler(socketserver.StreamRequestHandler):
                 accounts.touch_session(self.session_id)
             self.reply(HEARTBEAT_REP, struct.pack("<I", int(time.time())))
         elif self.account:
-            if message_id == USER_BASE_INFO_REQ:
-                if len(payload) >= 40 and read_text(payload[:40]) == self.account.nickname:
-                    self.reply(USER_BASE_INFO_REP, encode_user_info(self.account),
-                               self.account.id)
+            if message_id in (USER_BASE_INFO_REQ, USER_DETAIL_REQ, FRIEND_USER_DETAIL_REQ,
+                              USER_ACHIEVEMENTS_REQ):
+                self.send_profile(message_id, payload)
+            elif message_id == SAVE_PERSONAL_SETTINGS_REQ:
+                changes = player_profile.decode_settings(payload)
+                # The stock client echoes its local privacy settings at login.
+                if not self.expect_settings_echo or len(payload) != 8:
+                    accounts.save_settings(self.account.id, changes)
+                self.expect_settings_echo = False
             elif message_id == USER_GOODS_REQ:
                 self.reply(USER_GOODS_REP, struct.pack("<iB", 4, 0))
             elif message_id == SERVERSYS_SETTING_REQ:
                 self.reply(SERVERSYS_SETTING_REP, struct.pack("<I", 0))
-            elif message_id == MODEL_USER_COUNT_REQ:
-                self.reply(MODEL_USER_COUNT_NTF, b"\0")
-            elif message_id != SAVE_PERSONAL_SETTINGS_REQ:
+            elif message_id in lobby.REQUESTS:
+                self.server.lobby.dispatch(self, message_id, payload)
+            else:
                 LOG.debug("Unhandled client message %s (%s bytes)", message_id, len(payload))
+
+    def send_profile(self, message_id, payload):
+        expected = 40 if message_id == USER_ACHIEVEMENTS_REQ else 48
+        if len(payload) != expected:
+            raise ValueError("invalid profile query size")
+        nickname = read_text(payload[:40])
+        row = None
+        if message_id == USER_BASE_INFO_REQ:
+            row = self.server.lobby.bot_profile(self, nickname)
+        if row is None:
+            row = accounts.profile(nickname)
+        if row is None:
+            return
+        if message_id == USER_ACHIEVEMENTS_REQ:
+            self.reply(USER_ACHIEVEMENTS_REP, player_profile.achievements(row), row["id"])
+        elif message_id == USER_BASE_INFO_REQ:
+            self.reply(USER_BASE_INFO_REP, player_profile.user_info(row), row["id"])
+            if row["id"] == self.account.id:
+                money = struct.pack("<7i", row["coins"], row["gold"], 1, 0, 0,
+                                    row["yuanbao"], row["silver"])
+                self.reply(USER_MONEY_NTF, money, row["id"])
+        else:
+            detail = player_profile.encode_detail(row["game_statistics"])
+            self.reply(USER_DETAIL_REP, player_profile.user_info(row) + detail, row["id"])
 
     def login(self, payload):
         if len(payload) != LOGIN_REQUEST.size:
@@ -182,6 +229,7 @@ class GatewayHandler(socketserver.StreamRequestHandler):
         username = read_text(username_field).strip().lower()
         password = read_text(password_field)
         account = None
+        options = b""
         if self.account:
             result = 5
         elif version != CLIENT_VERSION:
@@ -192,8 +240,13 @@ class GatewayHandler(socketserver.StreamRequestHandler):
             try:
                 result, account = accounts.authenticate(username, password)
                 if account:
+                    row = accounts.profile(account.nickname)
+                    options = player_profile.login_settings(row["game_settings"])
                     self.session_id = accounts.open_session(account.id)
+                    self.expect_settings_echo = True
                     self.account = account
+                    level, _ = player_profile.level_progress(row["experience"])
+                    self.server.lobby.login(self, level, row)
                     LOG.info("Session %s opened for %s", self.session_id, account.username)
             except pymysql.MySQLError:
                 LOG.exception("Login database operation failed")
@@ -201,13 +254,15 @@ class GatewayHandler(socketserver.StreamRequestHandler):
         self.reply(
             CLIENT_LOGIN_REP,
             LOGIN_REPLY.pack(result, 0, username.encode("gbk"),
-                             account.nickname.encode("gbk") if account else b""),
+                             account.nickname.encode("gbk") if account else b"")
+            + (options if account else b""),
             account.id if account else 0,
         )
 
 
 class LocalTCPServer(socketserver.ThreadingTCPServer):
     def __init__(self, port, handler):
+        self.lobby = lobby.Lobby()
         self.clients = set()
         self.clients_lock = threading.Lock()
         super().__init__((HOST, port), handler)

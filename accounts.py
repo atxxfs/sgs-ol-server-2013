@@ -2,11 +2,15 @@
 
 import hashlib
 import hmac
+import json
 import secrets
 from dataclasses import dataclass
 from uuid import uuid4
 
 import pymysql
+from pymysql.cursors import DictCursor
+
+from player_profile import DEFAULT_SETTINGS
 
 
 PASSWORD_ROUNDS = 600_000
@@ -50,6 +54,7 @@ def initialize():
                 created_at TIMESTAMP(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6)
             ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
         """)
+        migrate_profile(cursor)
         cursor.execute("""
             CREATE TABLE IF NOT EXISTS login_sessions (
                 id CHAR(32) CHARACTER SET ascii PRIMARY KEY,
@@ -62,6 +67,48 @@ def initialize():
                 FOREIGN KEY (account_id) REFERENCES accounts (id)
             ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
         """)
+
+
+def migrate_profile(cursor):
+    defaults = json.dumps(DEFAULT_SETTINGS, separators=(",", ":"))
+    columns = {
+        "game_settings": f"JSON NOT NULL DEFAULT ('{defaults}')",
+        "experience": "INT UNSIGNED NOT NULL DEFAULT 0",
+        "title_id": "INT UNSIGNED NOT NULL DEFAULT 0",
+        **dict.fromkeys(("civil", "military", "valor", "yuanbao", "silver", "gold", "coins"),
+                        "INT NOT NULL DEFAULT 0"),
+        "game_statistics": "JSON NOT NULL DEFAULT (JSON_OBJECT())",
+        "achievements": "JSON NOT NULL DEFAULT (JSON_ARRAY())",
+    }
+    cursor.execute("SHOW COLUMNS FROM accounts")
+    existing = {row[0] for row in cursor.fetchall()}
+    additions = [f"ADD COLUMN {key} {ddl}" for key, ddl in columns.items()
+                 if key not in existing]
+    if additions:
+        cursor.execute("ALTER TABLE accounts " + ", ".join(additions))
+
+
+def profile(nickname):
+    with connect() as conn, conn.cursor(DictCursor) as cursor:
+        cursor.execute("""
+            SELECT id, nickname, CAST(UNIX_TIMESTAMP(created_at) AS UNSIGNED) AS registered_at,
+                   experience, title_id, civil, military, valor, yuanbao, silver, gold, coins,
+                   game_settings, game_statistics, achievements
+            FROM accounts WHERE nickname = %s
+        """, (nickname,))
+        row = cursor.fetchone()
+    if row:
+        for field in ("game_settings", "game_statistics", "achievements"):
+            row[field] = json.loads(row[field])
+    return row
+
+
+def save_settings(account_id, changes):
+    with connect() as conn, conn.cursor() as cursor:
+        cursor.execute("""
+            UPDATE accounts SET game_settings = JSON_MERGE_PATCH(game_settings, %s)
+            WHERE id = %s
+        """, (json.dumps(changes), account_id))
 
 
 def password_hash(password, salt, rounds):

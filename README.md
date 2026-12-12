@@ -40,9 +40,17 @@ inspect active sessions and UTC timestamps.
 - `LoginUI.as` sends `ClientLoginReq`. `SocketClient.as` uses a 12-byte
   little-endian header, fixed-width GBK strings and AES-CFB128 payloads.
   `ClientLoginRep` confirms authentication and supplies a nickname and user ID.
-- `SanGuoSha.as` requests the user's basic profile and inventory. The gateway
-  returns a default profile and empty inventory so the original client can open
-  mode selection. The implementation covers account login through this screen.
+- `SanGuoSha.as` requests the account profile and inventory after login. The
+  gateway sends the stored profile and balances. For this client, 890 experience
+  yields level 10. The profile window queries player details and achievements by
+  nickname. Mode records live in `accounts.game_statistics`, using the group
+  and field names in `player_profile.DETAIL`. Missing counters read as zero.
+  Achievement entries contain `id`, `type` and an optional `detail`.
+- The local SWF reads the account settings appended to a successful login
+  reply and saves all three option tabs through 21410. The gateway also accepts
+  the stock client's eight-byte privacy update. `accounts.game_settings` uses
+  the browser defaults from `LocalConfiger` and `SkillOptionView`.
+  Inventory is currently empty.
   Rooms, gameplay, guest accounts, and official web services are outside its scope.
 
 ## Missing assets
