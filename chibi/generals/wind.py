@@ -62,7 +62,7 @@ def event(g, e, p, d):
         g.heal(p, d["amount"])
     if e == "responded" and d["action"].name == "jink" and p.has("leiji"):
         q = g.target(p, "leiji", g.living)
-        if q and q.suit(g.judge(q, "leiji", lambda c: q.suit(c) != "spade")) == "spade":
+        if q and q.suit(g.judge(q, "leiji", lambda c: q.suit(c) != "spade", harmful=True)) == "spade":
             g.damage(p, q, 2, "thunder")
     if e == "before_damage" and p.has("tianxiang"):
         cost = [c for c in p.hand if p.suit(c) == "heart"]

@@ -52,6 +52,7 @@ class Game:
         self.observer = None
         self.nullification_window = None
         self.select_discards = None
+        self.select_zhiheng = None
         self.ask_empty = False
 
     def notify(self, event, p, **data):
@@ -170,8 +171,10 @@ class Game:
                 else:
                     del pool[: len(choices)]
             self.set_general(p, choice, True)
+            self.notify("general_chosen", p)
             if p.kingdom == "god" and not self.hulao:
                 p.kingdom = self.choose(p, "kingdom", ("wei", "shu", "wu", "qun"))
+                self.notify("country_chosen", p)
             self.notify("selected", p)
         self.state = "playing"
         self.rng.shuffle(self.pile)
@@ -266,14 +269,27 @@ class Game:
         cards = self.select_discards(p, count)
         if len(cards) != count or len(set(cards)) != count or not set(cards) <= set(p.hand):
             raise ValueError("invalid discard selection")
-        for c in cards:
-            p.hand.remove(c)
-        self.discard.extend(cards)
-        p.turn["discarded_hand_count"] = p.turn.get("discarded_hand_count", 0) + count
-        for i, c in enumerate(cards):
-            self.emit("lost", p, zone="hand", card=c, reason="discard", dest=self.discard,
-                      last_in_batch=i == count - 1)
+        self.discard_batch(p, cards)
         return cards
+
+    def discard_batch(self, p, selected):
+        losses = []
+        for c in selected:
+            if c in p.hand:
+                p.hand.remove(c)
+                losses.append((c, "hand"))
+            else:
+                del p.equip[cards.SLOTS[c.name]]
+                losses.append((c, "equip"))
+        self.discard.extend(selected)
+        hand_losses = [c for c, zone in losses if zone == "hand"]
+        if p.phase == "discard":
+            p.turn["discarded_hand_count"] = p.turn.get("discarded_hand_count", 0) + len(hand_losses)
+        for c, zone in losses:
+            if p.alive and zone == "equip" and c.name == "silver_lion":
+                self.heal(p, 1)
+            self.emit("lost", p, zone=zone, card=c, reason="discard", dest=self.discard,
+                      last_in_batch=zone != "hand" or c == hand_losses[-1])
 
     def clear(self, p, zones):
         for c in list(zones):
@@ -310,7 +326,7 @@ class Game:
         weapon = p.equip.get("weapon")
         return cards.WEAPONS[weapon.name] if weapon and weapon != without else 1
 
-    def judge(self, p, reason, good):
+    def judge(self, p, reason, good, *, harmful=False, source=None):
         c = self.take()
         self.table.append(c)
         self.notify("judge_card", p, card=c, reason=reason)
@@ -334,7 +350,7 @@ class Game:
             p.hand.append(c)
         else:
             self.discard.append(c)
-        self.emit("judged", p, card=c, reason=reason, success=bool(good(c)))
+        self.emit("judged", p, card=c, reason=reason, success=bool(good(c)) != harmful, source=source)
         return c
 
     def heal(self, p, n=1, source=None):
@@ -570,6 +586,11 @@ class Game:
         return a.rank > b.rank
 
     def play_action(self, p, a):
+        if a.name == "@zhiheng":
+            from .generals.common import choose_many
+            cost = (self.select_zhiheng(p) if self.select_zhiheng else
+                    choose_many(self, p, "zhiheng", p.cards, 1, len(p.cards)))
+            a = Action(a.name, tuple(cost), a.targets)
         self.notify("action", p, action=a)
         self.history.append(
             ("use", p.nickname, a.name, tuple(q.nickname for q in a.targets))
@@ -577,6 +598,11 @@ class Game:
         if a.name.startswith("@"):
             skill = a.name[1:]
             p.used[skill] += 1
+            if skill == "zhiheng":
+                self.discard_batch(p, a.cards)
+                self.draw(p, len(a.cards))
+                self.notify("finished_card", p, action=a)
+                return
             for module in PACKAGES:
                 if hasattr(module, "activate") and module.activate(
                     self, p, skill, a.targets

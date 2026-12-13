@@ -219,8 +219,10 @@ class LobbyTest(unittest.TestCase):
                         break
                 self.assertEqual(first_turn, 0)
                 self.assertEqual(list(generals[0]), [0])
-                self.assertEqual(len(generals[1]), capacity - 1)
-                self.assertEqual((generals[0] | generals[1])[seat], picked)
+                self.assertEqual(len(generals[-1]), capacity - 1)
+                if seat:
+                    self.assertEqual(generals[1], {seat: picked})
+                self.assertEqual((generals[0] | generals[-1])[seat], picked)
                 self.assertTrue(all(draws[i] >= 4 for i in range(capacity)))
                 owner.get(21205)
 

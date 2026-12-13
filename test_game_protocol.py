@@ -154,30 +154,80 @@ class MatchInteractionTest(unittest.TestCase):
             if mid == 21217:
                 _, seat, target, source, cause, _ = struct.unpack("<IBBBHH", data)
                 windows.append((seat, target, source, cause))
-                if len(windows) == 1:
+                if cause == SPELL["duel"]:
                     self.m.submit(0, 21210, self.use_packet(0, first, 2))
-                    self.m.submit(1, 21210, self.use_packet(1, second, 2))
-                elif len(windows) == 2:
-                    self.assertIn(second, self.q.hand)
-                    self.m.submit(1, 21210, self.use_packet(1, second, 2))
-                self.assertLessEqual(len(windows), 3)
-            if mid == 21215:
-                _, seat, _, _, spell, kind, _ = struct.unpack("<IBBBHHI", data)
-                self.assertEqual(kind, 22)
-                self.m.submit(seat, 21220, wire.option_packet(seat, 16, spell, [0]))
-        self.client.on_send = other.on_send = reply
-        # Only one client records the public opening packet.
-        other.on_send = lambda mid, data: reply(mid, data) if mid == 21215 else None
+                self.assertIn(second, self.q.hand)
+                self.m.submit(1, 21210, self.use_packet(1, second, 2))
+        other.on_send = reply
         self.client.packets.clear()
         self.g.nullification_window = self.m.nullification_window
         self.assertFalse(tricks.cancelled(self.g, self.p, self.t, Action("duel")))
-        self.assertEqual(windows, [(250, 2, 0, SPELL["duel"]), (250, 2, 0, SPELL["nullification"]),
-                                   (250, 2, 1, SPELL["nullification"])])
+        self.assertEqual(windows, [(250, 2, 0, SPELL["duel"]), (250, 2, 0, SPELL["nullification"])])
+        self.assertEqual(sum(mid == 21217 for mid, _ in self.client.packets), 1)
         for client in (self.client, other):
+            self.assertFalse(any(mid == 21215 for mid, _ in client.packets))
             timers = [data[0] for mid, data in client.packets if mid == 21259]
             self.assertEqual(timers, list(range(5)) * 3)
             self.assertEqual(sum(mid == 21265 for mid, _ in client.packets), 3)
         self.assertEqual(self.g.discard, [first, second])
+
+    def test_delayed_judgment_matches_game_effect(self):
+        for trick, suit, rank, effective in (
+                ("indulgence", "heart", 1, False), ("indulgence", "diamond", 1, True),
+                ("supply_shortage", "club", 2, False), ("supply_shortage", "heart", 2, True),
+                ("lightning", "spade", 1, False), ("lightning", "spade", 2, True),
+                ("lightning", "spade", 9, True), ("lightning", "spade", 10, False)):
+            with self.subTest(trick=trick, suit=suit, rank=rank):
+                self.p.hp = 5
+                self.p.turn.clear()
+                delayed = self.give(self.p, trick)
+                self.p.hand.remove(delayed)
+                self.p.delayed[trick] = delayed
+                card = next(c for c in self.g.pile if (c.suit, c.rank) == (suit, rank))
+                self.g.pile.remove(card)
+                self.g.pile.append(card)
+                self.client.packets.clear()
+                self.g.nullification_window = lambda *args: None
+                tricks.judgments(self.g, self.p)
+                self.assertIn((21220, wire.option_packet(0, 7, SPELL[trick],
+                                                         [int(effective), wire.card_id(card)])), self.client.packets)
+                self.assertEqual(bool(self.p.turn.get("skip")) or self.p.hp < 5, effective)
+                # Reuse the physical deck for the next independent case.
+                for p in self.g.players:
+                    self.g.pile.extend(p.delayed.values())
+                    p.delayed.clear()
+                self.g.pile.extend(self.g.discard)
+                self.g.discard.clear()
+
+    def test_zhiheng_one_selection_and_grouped_moves(self):
+        cards = [self.give(self.p, name) for name in ("slash", "jink", "peach")]
+        self.p.skills.add("zhiheng")
+        self.g.select_zhiheng = self.m.select_zhiheng
+        self.client.packets.clear()
+        ids = [wire.card_id(c) for c in cards[:2]]
+        def select(mid, data):
+            if mid == 21214:
+                self.m.submit(0, 21212, wire.spell_packet(0, SPELL["zhiheng"], GENERAL[self.p.general], ids))
+        self.client.on_send = select
+        action = self.g.choose(self.p, "play", legal_actions(self.g, self.p), True)
+        self.g.play_action(self.p, action)
+        events = [(mid, body) for mid, body in self.client.packets if mid in (21212, 21209, 21215, 21214)]
+        self.assertEqual([mid for mid, _ in events], [21214, 21212, 21209, 21209])
+        self.assertEqual(wire.decode(*events[1]).cards, tuple(ids))
+        moves = [wire.MOVE.unpack_from(body) for _, body in events[2:]]
+        self.assertEqual([(m[0], m[1], m[7], m[8]) for m in moves],
+                         [(HAND, DISCARD, SPELL["zhiheng"], 2), (1, HAND, SPELL["zhiheng"], 2)])
+        self.assertEqual(len(self.p.hand), 3)
+        self.assertIn(cards[2], self.p.hand)
+
+    def test_paoxiao_starts_at_second_slash(self):
+        self.p.skills.add("paoxiao")
+        self.p.phase = "play"
+        for count, name in enumerate(("slash", "thunder_slash", "fire_slash")):
+            card = self.give(self.p, name)
+            self.g.play_action(self.p, Action(name, (card,), (self.q,)))
+            skills = [wire.decode(mid, body).spell for mid, body in self.client.packets if mid == 21212]
+            self.assertEqual(skills.count(SPELL["paoxiao"]), count)
 
     def test_empty_play_survives_timeout_until_discard(self):
         prompts = []

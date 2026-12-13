@@ -75,11 +75,7 @@ def actions(g, p):
 
 def activate(g, p, s, ts):
     q = ts[0] if ts else p
-    if s == "zhiheng":
-        cost = choose_many(g, p, s, p.cards, 1, len(p.cards))
-        g.clear(p, cost)
-        g.draw(p, len(cost))
-    elif s == "rende":
+    if s == "rende":
         gifts = choose_many(g, p, s, p.hand, 1, len(p.hand))
         for c in gifts:
             g.move(p, c, q.hand)

@@ -13,6 +13,8 @@ def use(g, p, a):
         p.turn["drank"] = True
     elif a.name in SLASH:
         p.used["slash"] += 1
+        if p.has("paoxiao") and p.used["slash"] >= 2 and p.phase == "play":
+            g.notify("invoked", p, skill="paoxiao")
         p.used["attacked"] += 1
         bonus = int(p.turn.pop("drank", False)) + int(bool(p.turn.get("luoyi")))
         for q in a.targets:

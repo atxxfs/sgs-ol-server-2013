@@ -84,6 +84,7 @@ class Match:
         self.game.ask_empty = True
         self.game.nullification_window = self.nullification_window
         self.game.select_discards = self.select_discards
+        self.game.select_zhiheng = self.select_zhiheng
         for p in self.game.players:
             p.controller = self.choose
         try:
@@ -104,6 +105,7 @@ class Match:
             self.game.observer = None
             self.game.ask_empty = False
             self.game.nullification_window = self.game.select_discards = None
+            self.game.select_zhiheng = None
             self.closed.set()
 
     def delay_seconds(self, low, high):
@@ -118,6 +120,15 @@ class Match:
 
     def manual(self, seat):
         return seat in self.clients and seat not in self.trust
+
+    def select_zhiheng(self, p):
+        if self.cost and self.cost[:2] == (p, "zhiheng"):
+            ids = self.cost[2]
+            self.cost = None
+            owned = {wire.card_id(c): c for c in p.cards}
+            return [owned[i] for i in ids]
+        ordered = sorted(p.cards, key=keep)
+        return [c for c in ordered if keep(c) < 3] or ordered[:1]
 
     def select_discards(self, p, count):
         seat = self.seats[p]
@@ -168,20 +179,19 @@ class Match:
         spell = SPELL[cause]
         inbox = queue.Queue(maxsize=64)
         end = time.monotonic() + self.seconds
-        refresh = time.monotonic() + self.seconds / 2
         bots = {}
         waiting = set(eligible)
         with self.guard:
             for seat, opts in eligible.items():
-                if self.manual(seat):
+                if self.manual(seat) and opts:
                     self.pending[seat] = inbox
                 else:
                     bots[seat] = time.monotonic() + self.counter_delay(opts)
-            self.send(21217, struct.pack("<IBBBHH", self.seconds, 250, target_id,
-                                         source_id, spell, SPELL["nullification"]))
+            prompt = struct.pack("<IBBBHH", self.seconds, 250, target_id,
+                                 source_id, spell, SPELL["nullification"])
             for seat, client in self.viewers:
-                if seat in waiting and self.manual(seat) and not eligible[seat]:
-                    client.send(*self.pass_prompt(seat, target_id, source_id, SPELL["nullification"]))
+                if seat in self.pending:
+                    client.send(21217, prompt)
             self.show_timers(eligible)
         winner = None
         try:
@@ -190,21 +200,13 @@ class Match:
                 for seat in waiting:
                     if seat not in bots and not self.manual(seat):
                         bots[seat] = now + self.counter_delay(eligible[seat])
-                if now >= refresh:
-                    # Keep all public timers identical. A private empty selector
-                    # can expire locally without sending a cancellation.
-                    for seat, client in self.viewers:
-                        if seat in waiting and seat not in bots and not eligible[seat]:
-                            client.send(*self.pass_prompt(seat, target_id, source_id, SPELL["nullification"]))
-                    self.show_timers(eligible)
-                    refresh = now + self.seconds / 2
                 due = [i for i in waiting if i in bots and bots[i] <= now]
                 if due:
                     seat = min(due, key=bots.get)
                     p = game.players[seat]
                     action = self.ai(game, p, reason, eligible[seat], True, {"target": target})
                 else:
-                    deadlines = [refresh] + [bots[i] for i in waiting if i in bots]
+                    deadlines = [bots[i] for i in waiting if i in bots]
                     timed = [i for i in waiting if i not in bots and eligible[i]]
                     if timed:
                         if now >= end:
@@ -228,10 +230,6 @@ class Match:
                     p = game.players[seat]
                     action = wire.match_reply(mid, reply, reason, p, eligible[seat], True,
                                               self.seats, spell, (target_id,))
-                    if not eligible[seat]:
-                        if not self.pass_reply(mid, reply, SPELL["nullification"]):
-                            continue
-                        action = None
                     if action is wire.INVALID:
                         continue
                 waiting.remove(seat)
@@ -452,10 +450,18 @@ class Match:
         if self.closed.is_set():
             raise MatchClosed()
         seat = self.seats[p]
-        if event == "selected":
+        if event == "general_chosen":
             if seat == 0:
                 self.send(21227, self.general_packet([p]))
-            elif seat == len(self.seats) - 1:
+            elif seat in self.clients:
+                self.clients[seat].send(21227, self.general_packet([p]))
+        elif event == "country_chosen":
+            if seat == 0:
+                self.send(21257, self.general_packet([p]))
+            elif seat in self.clients:
+                self.clients[seat].send(21257, self.general_packet([p]))
+        elif event == "selected":
+            if seat == len(self.seats) - 1:
                 self.send(21227, self.general_packet(self.game.players[1:]))
                 self.revealed = True
                 self.send(21209, wire.MOVE.pack(0, SHUFFLE, NONE, NONE, POSITION,
@@ -517,6 +523,9 @@ class Match:
                 values = [wire.card_id(data["card"])]
                 if event == "judged":
                     values.insert(0, int(data["success"]))
+                    if data["reason"] == "beige":
+                        values.extend((wire.SUITS[p.suit(data["card"])],
+                                       self.seats.get(data["source"], NONE), seat))
                 self.send(21220, wire.option_packet(seat, 10 if event == "judge_card" else 7, skill, values))
         elif event == "pindian_result":
             a, b = data["cards"]
@@ -534,7 +543,7 @@ class Match:
             if event == "response_choice" and not targets and data.get("target") is not None:
                 targets = (self.seats[data["target"]],)
             if a.skill or a.name.startswith("@") or not ids:
-                paid = self.cost[2] if a.name.startswith("@") and self.cost else ids
+                paid = self.cost[2] if self.cost and self.cost[:2] == (p, a.name[1:]) else ids
                 params = wire.claim(a) if a.skill == "guhuo" else (0, 0)
                 self.send(21212, wire.spell_packet(seat, spell, GENERAL[p.general], paid, targets, params))
             else:

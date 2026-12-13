@@ -152,7 +152,7 @@ def judgments(g, p):
             if n == "lightning":
                 hit = lambda x: p.suit(x) == "spade" and 2 <= x.rank <= 9
                 if not cancelled(g, None, p, a) and hit(
-                    g.judge(p, n, lambda x: not hit(x))
+                    g.judge(p, n, lambda x: not hit(x), harmful=True)
                 ):
                     g.damage(None, p, 3, "thunder", a)
                 else:
@@ -165,7 +165,7 @@ def judgments(g, p):
                             break
             elif not cancelled(g, None, p, a):
                 good = lambda x: p.suit(x) == ("heart" if n == "indulgence" else "club")
-                if not good(g.judge(p, n, good)):
+                if not good(g.judge(p, n, good, harmful=True)):
                     p.turn.setdefault("skip", set()).add(
                         "play" if n == "indulgence" else "draw"
                     )

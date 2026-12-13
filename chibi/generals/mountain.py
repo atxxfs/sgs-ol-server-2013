@@ -221,8 +221,8 @@ def event(g, e, p, d):
                     c = g.choose(q, "beige", q.cards, True, target=p)
                     if c:
                         g.move(q, c, g.discard, reason="discard")
-                        suit = p.suit(g.judge(p, "beige", lambda c: True))
                         source = d["source"]
+                        suit = p.suit(g.judge(p, "beige", lambda c: True, source=source))
                         if suit == "heart":
                             g.heal(p, 1, q)
                         elif suit == "diamond":

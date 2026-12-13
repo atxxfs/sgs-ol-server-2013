@@ -185,5 +185,5 @@ def event(g, e, p, d):
                     optional=False,
                 )
                 good = lambda c: c.name in ("peach", "god_salvation")
-                if not good(g.judge(q, "wuhun", good)):
+                if not good(g.judge(q, "wuhun", good, harmful=True)):
                     g.kill(q, None)
