@@ -52,7 +52,7 @@ class Game:
         self.observer = None
         self.nullification_window = None
         self.select_discards = None
-        self.select_zhiheng = None
+        self.select_skill_cost = None
         self.ask_empty = False
 
     def notify(self, event, p, **data):
@@ -248,13 +248,13 @@ class Game:
             dropped.append(card)
         return dropped
 
-    def take_from(self, p, q, dest, *, hand=True, equip=True, delayed=False):
+    def take_from(self, p, q, dest, *, hand=True, equip=True, delayed=False, skill=None):
         opts = (["hand"] if hand and q.hand and p is not q else []) + (
             q.hand if hand and p is q else []
         )
         opts += list(q.equip.values()) if equip else []
         opts += list(q.delayed.values()) if delayed else []
-        card = self.choose(p, "choose_card", opts, target=q)
+        card = self.choose(p, "choose_card", opts, target=q, skill=skill)
         if card == "hand":
             card = self.rng.choice(q.hand)
         if card is not None:
@@ -339,12 +339,14 @@ class Game:
                     if skill == "guidao"
                     else q.hand
                 )
-                x = self.choose(q, skill, opts, True, judge=p, old=c, good=good)
+                x = self.choose(q, skill, opts, True, judge=p, target=p, judge_reason=reason, old=c, good=good)
                 if x:
+                    self.notify("invoked", q, skill=skill, target=p, cards=(x,))
                     self.table.remove(c)
                     (q.hand if skill == "guidao" else self.discard).append(c)
                     self.move(q, x, self.table)
                     c = x
+                    self.notify("judge_card", p, card=c, reason=reason)
         self.table.remove(c)
         if p.has("tiandu") and self.invoke(p, "tiandu"):
             p.hand.append(c)
@@ -586,10 +588,16 @@ class Game:
         return a.rank > b.rank
 
     def play_action(self, p, a):
-        if a.name == "@zhiheng":
+        if a.name == "slash" and not a.skill and p.wearing("fan") and a.cards and a.cards[0].name == "slash":
+            if self.choose(p, "fan", (True,), True, attack=a, target=a.targets[0]):
+                a = Action("fire_slash", a.cards, a.targets, "fan")
+        if a.name in ("@zhiheng", "@jieyin", "@qingnang"):
             from .generals.common import choose_many
-            cost = (self.select_zhiheng(p) if self.select_zhiheng else
-                    choose_many(self, p, "zhiheng", p.cards, 1, len(p.cards)))
+            skill = a.name[1:]
+            pool = p.cards if skill == "zhiheng" else p.hand
+            minimum = 2 if skill == "jieyin" else 1
+            cost = (self.select_skill_cost(p, skill, pool, minimum) if self.select_skill_cost else
+                    choose_many(self, p, skill, pool, minimum, len(pool) if skill == "zhiheng" else minimum))
             a = Action(a.name, tuple(cost), a.targets)
         self.notify("action", p, action=a)
         self.history.append(
@@ -598,9 +606,14 @@ class Game:
         if a.name.startswith("@"):
             skill = a.name[1:]
             p.used[skill] += 1
-            if skill == "zhiheng":
+            if skill in ("zhiheng", "jieyin", "qingnang"):
                 self.discard_batch(p, a.cards)
-                self.draw(p, len(a.cards))
+                if skill == "zhiheng":
+                    self.draw(p, len(a.cards))
+                else:
+                    self.heal(a.targets[0], 1, p)
+                    if skill == "jieyin":
+                        self.heal(p, 1, p)
                 self.notify("finished_card", p, action=a)
                 return
             for module in PACKAGES:
@@ -636,6 +649,8 @@ class Game:
             ):
                 observe(self, p, a.targets, 2)
             self.emit("used", p, action=a)
+            if p.has("wushuang") and (a.name in cards.SLASH or a.name == "duel"):
+                self.notify("invoked", p, skill="wushuang")
             if a.name in cards.SLOTS:
                 equipment.use(self, p, a)
             elif a.name in cards.BASIC:

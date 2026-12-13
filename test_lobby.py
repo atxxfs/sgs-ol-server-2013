@@ -188,6 +188,7 @@ class LobbyTest(unittest.TestCase):
             rid = owner.create(b"play", capacity)
             for seed in (17, 23):
                 room = self.gateway.lobby.rooms[mode, 3][rid]
+                played = room.game
                 room.game.rng.seed(seed)
                 owner.send(21206, struct.pack("<i", 1))
                 owner.get(21207)
@@ -216,6 +217,8 @@ class LobbyTest(unittest.TestCase):
                     elif mid == 21228:
                         self.assertEqual(payload[4], capacity)
                         self.assertEqual(len(payload), 5 + capacity * 19)
+                        for record in struct.iter_unpack("<BBBB??hhhBhi", payload[5:]):
+                            self.assertEqual(record[2], int(played.players[record[0]].alive))
                         break
                 self.assertEqual(first_turn, 0)
                 self.assertEqual(list(generals[0]), [0])

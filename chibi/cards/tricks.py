@@ -129,6 +129,8 @@ def use(g, p, a):
 def duel(g, p, q, a):
     attacker, defender = p, q
     while attacker.alive and defender.alive:
+        if attacker is not p and attacker.has("wushuang"):
+            g.notify("invoked", attacker, skill="wushuang", target=defender)
         if not all(
             g.respond(defender, ("slash",), target=attacker)
             for _ in range(1 + attacker.has("wushuang"))

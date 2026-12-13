@@ -180,6 +180,8 @@ class SmartAI:
         if prompt == "tuxi":
             enemies = [group for group in opts if all(self.enemy(g, p, q) > 0 for q in group)]
             return max(enemies, key=lambda group: sum(self.enemy(g, p, q) for q in group), default=None)
+        if prompt == "axe":
+            return min(opts, key=lambda pair: sum(map(keep, pair)))
         first = opts[0]
         target = ctx.get("target")
         enemy = self.enemy(g, p, target) if target else 0

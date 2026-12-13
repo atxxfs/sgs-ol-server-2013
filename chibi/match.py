@@ -84,7 +84,7 @@ class Match:
         self.game.ask_empty = True
         self.game.nullification_window = self.nullification_window
         self.game.select_discards = self.select_discards
-        self.game.select_zhiheng = self.select_zhiheng
+        self.game.select_skill_cost = self.select_skill_cost
         for p in self.game.players:
             p.controller = self.choose
         try:
@@ -97,7 +97,7 @@ class Match:
                 self.send(21223, bytes((wire.FIGURES[p.role], seat, 4)))
                 outcome = 2 if result["side"] == "draw" else int(p.nickname not in result["winners"])
                 records.extend(struct.pack("<BBBB??hhhBhi", seat, wire.FIGURES[p.role],
-                                           int(not p.alive), outcome, False, False, 0, 0, 0, 0, 0, 0))
+                                           int(p.alive), outcome, False, False, 0, 0, 0, 0, 0, 0))
             side = {"lord+loyalist": 1, "rebel": 2, "renegade": 3, "draw": 0}[result["side"]]
             self.send(21228, struct.pack("<BHBB", 1, 0, side, len(self.seats)) + records)
             return result
@@ -105,7 +105,7 @@ class Match:
             self.game.observer = None
             self.game.ask_empty = False
             self.game.nullification_window = self.game.select_discards = None
-            self.game.select_zhiheng = None
+            self.game.select_skill_cost = None
             self.closed.set()
 
     def delay_seconds(self, low, high):
@@ -121,13 +121,15 @@ class Match:
     def manual(self, seat):
         return seat in self.clients and seat not in self.trust
 
-    def select_zhiheng(self, p):
-        if self.cost and self.cost[:2] == (p, "zhiheng"):
+    def select_skill_cost(self, p, skill, pool, minimum):
+        if self.cost and self.cost[:2] == (p, skill):
             ids = self.cost[2]
             self.cost = None
             owned = {wire.card_id(c): c for c in p.cards}
             return [owned[i] for i in ids]
-        ordered = sorted(p.cards, key=keep)
+        ordered = sorted(pool, key=keep)
+        if skill != "zhiheng":
+            return ordered[:minimum]
         return [c for c in ordered if keep(c) < 3] or ordered[:1]
 
     def select_discards(self, p, count):
@@ -175,6 +177,8 @@ class Match:
         self.sync()
         game = self.game
         eligible = {self.seats[p]: tuple(responses(game, p, ("nullification",))) for p in game.order()}
+        if not any(eligible.values()):
+            return None
         target_id, source_id = self.seats[target], self.seats[source]
         spell = SPELL[cause]
         inbox = queue.Queue(maxsize=64)
@@ -192,6 +196,9 @@ class Match:
             for seat, client in self.viewers:
                 if seat in self.pending:
                     client.send(21217, prompt)
+                else:
+                    # Clear any previous play/response buttons before showing only timers.
+                    client.send(21265, struct.pack("<IBBHHB", 0, 250, source_id, 0, 0, 0))
             self.show_timers(eligible)
         winner = None
         try:
@@ -249,14 +256,6 @@ class Match:
         for seat in seats:
             self.send(21259, bytes((seat, self.seconds, self.seconds)))
 
-    def pass_prompt(self, seat, target, source, spell):
-        # OPT_DEALCARD has an explicit OK/Cancel pair even for an empty hand.
-        return 21215, struct.pack("<IBBBHHI", self.seconds, seat, target, source, spell, 22, target)
-
-    @staticmethod
-    def pass_reply(mid, reply, spell):
-        return mid == 21220 and reply.kind == 16 and reply.spell == spell and reply.params == (0,)
-
     def choose(self, game, p, prompt, opts, optional, context):
         if self.closed.is_set():
             raise MatchClosed()
@@ -282,8 +281,6 @@ class Match:
                 return None
         packet = wire.prompt_packet(self.seconds, seat, prompt, opts, context, self.source, cause)
         names = context.get("names", ())
-        confirm_pass = not opts and names and names[0] != "peach"
-        private_packet = self.pass_prompt(seat, context["target_seat"], self.source, cause) if confirm_pass else packet
         inbox = queue.Queue(maxsize=16)
         with self.guard:
             human = self.manual(seat)
@@ -300,23 +297,25 @@ class Match:
                     elif seat == 0 or seat == 1:
                         client.send(21224, struct.pack("<BIH", 2, self.seconds, 0))
             else:
-                for i, client in self.viewers:
-                    client.send(*(private_packet if human and i == seat else packet))
+                self.send(*packet)
         if not human:
-            self.bot_delay(*((1, 3) if names and not opts else (2, 4)))
+            if prompt != "jizhi":
+                self.bot_delay(*((1, 3) if names and not opts else (2, 4)))
             return self.ai(game, p, prompt, opts, optional, context)
         deadline = time.monotonic() + self.seconds
         flame_targets = None
         try:
             manual_pass = not opts and (prompt == "play" or names)
-            refresh = time.monotonic() + self.seconds / 2
+            # AS3 starts a two-second auto-cancel timer on an empty response hand.
+            interval = min(1, self.seconds / 2) if names and not p.hand else self.seconds / 2
+            refresh = time.monotonic() + interval
             while self.manual(seat) and (manual_pass or time.monotonic() < deadline) and not self.closed.is_set():
                 now = time.monotonic()
                 if manual_pass and now >= refresh:
                     with self.guard:
                         if self.manual(seat):
-                            self.clients[seat].send(*private_packet)
-                    refresh = now + self.seconds / 2
+                            self.clients[seat].send(*packet)
+                    refresh = now + interval
                 try:
                     _, mid, data = inbox.get(timeout=max(0, (refresh if manual_pass else deadline) - now))
                 except queue.Empty:
@@ -329,9 +328,13 @@ class Match:
                     continue
                 if reply.seat != seat and mid != 21225:
                     continue
-                if confirm_pass:
-                    if self.pass_reply(mid, reply, cause):
-                        return None
+                if prompt == "fan" and mid == 21212:
+                    attack = context["attack"]
+                    if (reply.spell == SPELL["fan"] and reply.cards == tuple(map(wire.card_id, attack.cards))
+                            and reply.targets in ((), (context["target_seat"],), tuple(self.seats[q] for q in attack.targets))):
+                        return True
+                    continue
+                if prompt in ("guicai", "guidao") and mid == 21212 and reply.targets not in ((), (context["target_seat"],)):
                     continue
                 if mid == 21212 and prompt == "play" and reply.spell == SPELL["smallyeyan"]:
                     if any(a.name.endswith("yeyan") and tuple(self.seats[q] for q in a.targets) == reply.targets
@@ -392,10 +395,11 @@ class Match:
                 self.pending.pop(seat, None)
         if self.closed.is_set():
             raise MatchClosed()
-        if self.manual(seat) and optional and (names or prompt == "play"):
+        if self.manual(seat) and optional and (names or prompt in ("play", "guicai", "guidao", "axe", "fan")):
             return None
         if not self.manual(seat):
-            self.bot_delay(*((1, 3) if names and not opts else (2, 4)))
+            if prompt != "jizhi":
+                self.bot_delay(*((1, 3) if names and not opts else (2, 4)))
         return self.ai(game, p, prompt, opts, optional, context)
 
     def selected_card(self, key, opts, optional):
@@ -512,7 +516,7 @@ class Match:
             if skill:
                 target = data.get("target")
                 targets = (self.seats[target],) if target in self.seats else ()
-                self.send(21212, wire.spell_packet(seat, skill, GENERAL[p.general], targets=targets))
+                self.skill_used(p, data["skill"], data.get("cards", ()), targets)
         elif event == "tuxi":
             self.cause, self.source = SPELL["tuxi"], seat
             self.send(21212, wire.spell_packet(seat, self.cause, GENERAL[p.general],
@@ -527,6 +531,9 @@ class Match:
                         values.extend((wire.SUITS[p.suit(data["card"])],
                                        self.seats.get(data["source"], NONE), seat))
                 self.send(21220, wire.option_packet(seat, 10 if event == "judge_card" else 7, skill, values))
+                if event == "judge_card":
+                    self.sync()
+                    self.bot_delay(0.5, 0.5)
         elif event == "pindian_result":
             a, b = data["cards"]
             self.send(21220, wire.option_packet(seat, 9, self.cause, [
@@ -535,7 +542,7 @@ class Match:
             a = data["action"]
             spell = wire.action_spell(a)
             if event == "action":
-                self.cause, self.source = spell, seat
+                self.cause, self.source = SPELL.get(a.name, spell), seat
                 if not a.name.startswith("@"):
                     self.cost = None
             ids = tuple(map(wire.card_id, a.cards))
@@ -545,10 +552,18 @@ class Match:
             if a.skill or a.name.startswith("@") or not ids:
                 paid = self.cost[2] if self.cost and self.cost[:2] == (p, a.name[1:]) else ids
                 params = wire.claim(a) if a.skill == "guhuo" else (0, 0)
-                self.send(21212, wire.spell_packet(seat, spell, GENERAL[p.general], paid, targets, params))
+                equip = next((c for c in p.equip.values() if c.name == a.skill), None)
+                self.send(21212, wire.spell_packet(seat, spell, wire.card_id(equip) if equip else GENERAL[p.general],
+                                                   paid, targets, params, owner=NONE if equip else seat))
             else:
                 self.send(21210, struct.pack("<BHBB", seat, ids[0], len(targets), 0) + bytes(targets))
         self.sync()
+
+    def skill_used(self, p, skill, cards, targets):
+        equip = next((c for c in p.equip.values() if c.name == skill), None)
+        seat = self.seats[p]
+        self.send(21212, wire.spell_packet(seat, wire.spell_id(skill), wire.card_id(equip) if equip else GENERAL[p.general],
+                                           tuple(map(wire.card_id, cards)), targets, owner=NONE if equip else seat))
 
     def move(self, before, after, cards):
         src, owner = before

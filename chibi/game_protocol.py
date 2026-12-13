@@ -170,8 +170,16 @@ def prompt_packet(seconds, seat, prompt, opts, context, source, cause):
     if prompt == "tuxi":
         return 21217, struct.pack("<IBBBHH", seconds, seat, NO_SEAT, seat, 0, SPELL["tuxi"])
     names = context.get("names", ())
-    skill = spell_id(prompt) or cause
-    kind = {"choose_card": 1, "amazing_grace": 9, "pindian": 20, "kylin_bow": 10,
+    if prompt in ("guicai", "guidao", "axe", "blade"):
+        return 21217, struct.pack("<IBBBHH", seconds, seat, target, source,
+                                  SPELL.get(context.get("judge_reason"), cause), SPELL[prompt])
+    skill = SPELL.get(context.get("skill"), spell_id(prompt) or cause)
+    if prompt == "kylin_horse":
+        skill = SPELL["kylin_bow"]
+    if prompt == "double_sword_discard":
+        skill = SPELL["double_sword"]
+    kind = {"choose_card": 2 if context.get("skill") == "ice_sword" else 1,
+            "amazing_grace": 9, "pindian": 20, "kylin_horse": 10,
             "double_sword_discard": 5, "question": 16, "buqu_remove": 15,
             "show": 3, "fire_attack_cost": 4, "yiji_cards": 11, "benghuai": 24,
             "deck_top": 6, "deck_bottom": 6, "xinzhan_hearts": 6,
@@ -183,7 +191,8 @@ def prompt_packet(seconds, seat, prompt, opts, context, source, cause):
             return 21217, struct.pack("<IBBBHH", seconds, seat, target, source,
                                       cause, SPELL[names[0]])
         kind = 7 if names[0] == "jink" else 8
-        skill = cause or SPELL[names[0]]
+        skill = (SPELL["hujia" if names[0] == "jink" else "jijiang"] if prompt == "assist"
+                 else cause or SPELL[names[0]])
     if kind is None:
         if isinstance(opts[0], Player):
             kind = 19
@@ -213,6 +222,12 @@ def match_reply(mid, reply, prompt, p, opts, optional, seats, cause, response_ta
         if mid == 21212 and reply.spell == SPELL["tuxi"] and not reply.cards:
             return next((group for group in opts if tuple(seats[q] for q in group) == reply.targets), INVALID)
         return INVALID
+    if prompt in ("guicai", "guidao", "axe"):
+        if mid != 21212 or reply.spell != SPELL[prompt]:
+            return INVALID
+        if prompt == "axe":
+            return next((pair for pair in opts if sorted(map(card_id, pair)) == sorted(reply.cards)), INVALID)
+        return next((c for c in opts if reply.cards == (card_id(c),)), INVALID)
     if mid == 21221:
         if prompt == "fanjian":
             return next((n for n in opts if SUITS.get(n) == reply.params[0]), INVALID)
@@ -254,7 +269,7 @@ def match_reply(mid, reply, prompt, p, opts, optional, seats, cause, response_ta
                 continue
             if opt.skill == "guhuo" and reply.params != claim(opt):
                 continue
-            if not opt.name.startswith("@") and tuple(map(card_id, opt.cards)) != reply.cards:
+            if not opt.name.startswith("@") and sorted(map(card_id, opt.cards)) != sorted(reply.cards):
                 continue
             targets = tuple(seats[q] for q in opt.targets)
             if prompt == "play" and opt.name == "lightning" and targets == (seats[p],) and not reply.targets:

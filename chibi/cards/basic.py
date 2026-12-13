@@ -1,3 +1,5 @@
+from itertools import combinations
+
 from . import BASIC, SLASH
 from ..model import Action
 
@@ -47,8 +49,6 @@ def slash(g, p, q, a, bonus=0):
             return
         g.move(p, c, g.discard, reason="discard")
     nature = {"fire_slash": "fire", "thunder_slash": "thunder"}.get(a.name, "normal")
-    if nature == "normal" and p.wearing("fan") and g.invoke(p, "fan", target=q):
-        nature = "fire"
     ignored = ignores_armor(p, q)
     black = bool(a.cards) and all(not p.red(c) for c in a.cards)
     if not ignored and (
@@ -63,9 +63,9 @@ def slash(g, p, q, a, bonus=0):
     if (
         p.wearing("double_sword")
         and p.female != q.female
-        and g.invoke(p, "double_sword")
+        and g.invoke(p, "double_sword", target=q)
     ):
-        c = g.choose(q, "double_sword_discard", q.hand, True)
+        c = g.choose(q, "double_sword_discard", q.hand, True, target=p)
         if c:
             g.move(q, c, g.discard, reason="discard")
         else:
@@ -92,12 +92,13 @@ def slash(g, p, q, a, bonus=0):
     ):
         if p.has("mengjin") and q.cards and g.invoke(p, "mengjin"):
             g.take_from(p, q, g.discard)
-        if (
-            p.wearing("axe")
-            and len([c for c in p.cards if c != p.equip["weapon"]]) >= 2
-            and g.invoke(p, "axe")
-        ):
-            g.drop(p, 2, [c for c in p.cards if c != p.equip["weapon"]])
+        cost = None
+        if p.wearing("axe"):
+            cost = g.choose(p, "axe", combinations((c for c in p.cards if c != p.equip["weapon"]), 2),
+                            True, target=q)
+        if cost:
+            g.notify("invoked", p, skill="axe", cards=cost)
+            g.discard_batch(p, cost)
         else:
             if p.wearing("blade") and q.alive:
                 nxt = g.respond(p, ("slash",), target=q, reason="blade")
@@ -108,11 +109,11 @@ def slash(g, p, q, a, bonus=0):
         return
     if p.wearing("ice_sword") and q.cards and g.invoke(p, "ice_sword", target=q):
         for _ in range(2):
-            g.take_from(p, q, g.discard)
+            g.take_from(p, q, g.discard, skill="ice_sword")
         return
     horses = [c for k, c in q.equip.items() if k in ("offense", "defense")]
-    if p.wearing("kylin_bow") and horses:
-        c = g.choose(p, "kylin_bow", horses, True)
+    if p.wearing("kylin_bow") and horses and g.invoke(p, "kylin_bow", target=q):
+        c = g.choose(p, "kylin_horse", horses, target=q)
         if c:
             g.move(q, c, g.discard, reason="discard")
     g.damage(p, q, 1 + bonus + int(p.wearing("guding_blade") and not q.hand), nature, a)

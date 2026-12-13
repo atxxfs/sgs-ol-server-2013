@@ -29,6 +29,8 @@ def forms(g, p):
                 p.has("jiejiu") and c.name == "analeptic"
             )
             yield Action("slash" if forced else c.name, (c,))
+            if c.name == "slash" and p.wearing("fan"):
+                yield Action("fire_slash", (c,), skill="fan")
         conversions = (
             ("wusheng", red, "slash"),
             ("longdan", hand and c.name == "jink", "slash"),

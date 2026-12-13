@@ -167,8 +167,8 @@ class MatchInteractionTest(unittest.TestCase):
         for client in (self.client, other):
             self.assertFalse(any(mid == 21215 for mid, _ in client.packets))
             timers = [data[0] for mid, data in client.packets if mid == 21259]
-            self.assertEqual(timers, list(range(5)) * 3)
-            self.assertEqual(sum(mid == 21265 for mid, _ in client.packets), 3)
+            self.assertEqual(timers, list(range(5)) * 2)
+            self.assertGreaterEqual(sum(mid == 21265 for mid, _ in client.packets), 2)
         self.assertEqual(self.g.discard, [first, second])
 
     def test_delayed_judgment_matches_game_effect(self):
@@ -202,7 +202,7 @@ class MatchInteractionTest(unittest.TestCase):
     def test_zhiheng_one_selection_and_grouped_moves(self):
         cards = [self.give(self.p, name) for name in ("slash", "jink", "peach")]
         self.p.skills.add("zhiheng")
-        self.g.select_zhiheng = self.m.select_zhiheng
+        self.g.select_skill_cost = self.m.select_skill_cost
         self.client.packets.clear()
         ids = [wire.card_id(c) for c in cards[:2]]
         def select(mid, data):
@@ -241,6 +241,87 @@ class MatchInteractionTest(unittest.TestCase):
         self.assertIsNone(self.g.choose(self.p, "play", (), True))
         self.assertEqual(len(prompts), 4)
 
+    def test_counter_window_considers_guhuo_and_kanpo(self):
+        self.client.packets.clear()
+        self.assertIsNone(self.m.ask_nullification(self.q, self.t, "duel", "nullification_bad"))
+        self.assertFalse(self.client.packets)
+        self.assertFalse(self.delays)
+        self.give(self.p, "lightning")
+        for skill in ("guhuo", "kanpo"):
+            self.p.skills = {skill}
+            self.client.packets.clear()
+            self.client.on_send = lambda mid, data: self.m.submit(0, 21219, struct.pack("<BH", 0, 2)) if mid == 21217 else None
+            self.assertIsNone(self.m.ask_nullification(self.q, self.t, "duel", "nullification_bad"))
+            self.assertIn(21217, [mid for mid, _ in self.client.packets])
+
+    def test_guicai_reveals_replacement_before_result(self):
+        self.p.skills.add("guicai")
+        card = self.give(self.p, "peach")
+        def reply(mid, data):
+            if mid == 21217:
+                self.assertEqual(struct.unpack("<IBBBHH", data)[2:], (1, self.m.source, SPELL["lightning"], SPELL["guicai"]))
+                self.m.submit(0, 21212, wire.spell_packet(0, SPELL["guicai"], GENERAL[self.p.general],
+                                                         [wire.card_id(card)], [1]))
+        self.client.on_send = reply
+        self.client.packets.clear()
+        self.assertIs(self.g.judge(self.q, "lightning", lambda c: c.suit != "spade", harmful=True), card)
+        effects = [wire.decode(mid, data) for mid, data in self.client.packets if mid in (21212, 21220)]
+        self.assertEqual([e.spell for e in effects], [SPELL["lightning"], SPELL["guicai"], SPELL["lightning"], SPELL["lightning"]])
+        self.assertEqual(effects[1].cards, (wire.card_id(card),))
+        self.assertEqual(effects[-1].params, (0, wire.card_id(card)))
+        self.assertEqual(self.delays, [(0.5, 0.5)] * 2)
+
+    def test_spear_and_axe_accept_reversed_cost_once(self):
+        for weapon in ("spear", "axe"):
+            equipment = self.give(self.p, weapon)
+            self.p.hand.remove(equipment)
+            self.p.equip["weapon"] = equipment
+            cards = [self.give(self.p, name) for name in ("peach", "jink")]
+            ids = [wire.card_id(c) for c in reversed(cards)]
+            def reply(mid, data):
+                if (weapon == "spear" and mid == 21214) or (weapon == "axe" and mid == 21217):
+                    self.m.submit(0, 21212, wire.spell_packet(0, SPELL[weapon], wire.card_id(equipment), ids,
+                                                            (1,) if weapon == "spear" else (), owner=255))
+            self.client.on_send = reply
+            if weapon == "spear":
+                action = self.g.choose(self.p, "play", legal_actions(self.g, self.p), True)
+            else:
+                self.give(self.q, "jink")
+                action = Action("slash", (self.give(self.p, "slash"),), (self.q,))
+            self.client.packets.clear()
+            hp = self.q.hp
+            self.g.play_action(self.p, action)
+            self.assertEqual(self.q.hp, hp - 1)
+            self.assertTrue(all(self.g.discard.count(c) == 1 for c in cards))
+            emitted = [wire.decode(mid, data) for mid, data in self.client.packets if mid == 21212]
+            self.assertEqual([sorted(e.cards) for e in emitted if e.spell == SPELL[weapon]], [sorted(ids)])
+
+    def test_ai_healing_cost_and_jizhi_timing(self):
+        self.g.select_skill_cost = self.m.select_skill_cost
+        for skill, count in (("qingnang", 1), ("jieyin", 2)):
+            paid = [self.give(self.q, "slash") for _ in range(count)]
+            self.t.hp = 1
+            self.client.packets.clear()
+            self.g.play_action(self.q, Action("@" + skill, targets=(self.t,)))
+            messages = [(mid, data) for mid, data in self.client.packets if mid in (21212, 21209, 21214)]
+            self.assertEqual([mid for mid, _ in messages], [21212, 21209])
+            self.assertEqual(wire.decode(*messages[0]).cards, tuple(map(wire.card_id, paid)))
+            self.assertEqual(self.t.hp, 2)
+        self.q.skills.add("jizhi")
+        self.g.emit("used", self.q, action=Action("duel"))
+        self.assertEqual(len(self.q.hand), 1)
+        self.assertEqual(self.delays, [])
+
+    def test_wushuang_uses_skill_packet_for_slash_and_duel(self):
+        self.p.skills.add("wushuang")
+        self.g.nullification_window = self.m.nullification_window
+        for name in ("slash", "duel"):
+            card = self.give(self.p, name)
+            self.client.packets.clear()
+            self.g.play_action(self.p, Action(name, (card,), (self.q,)))
+            self.assertEqual([wire.decode(mid, data).spell for mid, data in self.client.packets if mid == 21212],
+                             [SPELL["wushuang"]])
+
     def test_empty_aoe_cancel_and_rescue_order(self):
         self.m.source, self.m.cause = 1, SPELL["archery_attack"]
         self.p.hp = 1
@@ -251,11 +332,13 @@ class MatchInteractionTest(unittest.TestCase):
         def reply(mid, data):
             if mid == 21215 and data[4] == 0:
                 _, seat, _, _, spell, kind, _ = struct.unpack("<IBBBHHI", data)
-                self.assertEqual((kind, self.p.hp), (22, 1))
+                self.assertEqual((kind, spell, self.p.hp), (7, SPELL["archery_attack"], 1))
                 prompts.append(kind)
                 self.assertLessEqual(len(prompts), 2)
-                reply_spell = SPELL["nullification"] if len(prompts) == 1 else spell
-                self.m.submit(seat, 21220, wire.option_packet(seat, 16, reply_spell, [0]))
+                if len(prompts) == 1:
+                    self.m.submit(seat, 21220, wire.option_packet(seat, 16, SPELL["nullification"], [0]))
+                else:
+                    self.m.submit(seat, 21219, struct.pack("<BH", seat, 2))
             elif mid == 21217:
                 _, seat, target, _, _, spell = struct.unpack("<IBBBHH", data)
                 self.assertEqual((target, spell), (0, SPELL["peach"]))

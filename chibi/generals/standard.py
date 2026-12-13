@@ -87,11 +87,6 @@ def activate(g, p, s, ts):
         g.lose_hp(p)
         if p.alive:
             g.draw(p, 2)
-    elif s in ("qingnang", "jieyin"):
-        g.drop(p, 2 if s == "jieyin" else 1, p.hand)
-        g.heal(q, 1, p)
-        if s == "jieyin":
-            g.heal(p, 1, p)
     elif s == "fanjian":
         suit = g.choose(q, s, ("spade", "club", "heart", "diamond"))
         c = g.rng.choice(p.hand)
