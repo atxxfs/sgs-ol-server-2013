@@ -29,6 +29,7 @@ GENERALS = [
 ]
 
 from .common import active, choose_many, peek
+from itertools import permutations
 from ..cards import SLASH, DELAYED, category
 from ..model import Action
 
@@ -125,14 +126,14 @@ def event(g, e, p, d):
                     g.discard.remove(c)
                     p.hand.append(c)
         if ph == "draw" and p.has("tuxi"):
-            taken = set()
-            for _ in range(2):
-                targets = [q for q in g.others(p) if q.hand and q not in taken]
-                q = g.target(p, "tuxi", targets)
-                if q is None:
-                    break
-                taken.add(q)
-                g.take_from(p, q, p.hand, equip=False)
+            available = [q for q in g.others(p) if q.hand]
+            groups = [(q,) for q in available] + list(permutations(available, 2))
+            targets = g.choose(p, "tuxi", groups, True)
+            if targets:
+                g.notify("tuxi", p, targets=targets)
+                for q in targets:
+                    if p.alive and q.alive and q.hand:
+                        g.move(q, g.rng.choice(q.hand), p.hand, reason="transfer")
                 d["cancel"] = True
         if (
             ph == "discard"
@@ -162,6 +163,7 @@ def event(g, e, p, d):
             p.has("lianying")
             and d["zone"] == "hand"
             and not p.hand
+            and d.get("last_in_batch", True)
             and g.invoke(p, "lianying")
         ):
             g.draw(p, 1)

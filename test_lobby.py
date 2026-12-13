@@ -181,7 +181,7 @@ class LobbyTest(unittest.TestCase):
         from chibi.match import Match
 
         # Keep the socket writer concurrent, without spending minutes on bot timers.
-        self.stack.enter_context(patch.object(Match, "bot_delay", lambda _: time.sleep(0.002)))
+        self.stack.enter_context(patch.object(Match, "delay_seconds", return_value=0.002))
         for mode, capacity in ((5, 5), (15, 8)):
             owner = self.connect()
             owner.page(mode)

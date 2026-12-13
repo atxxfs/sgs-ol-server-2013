@@ -5,18 +5,25 @@ from .basic import slash
 
 def cancelled(g, p, q, a):
     positive = True
+    source = p or q
+    cause = a.name
     while True:
+        reason = ("nullification_good" if
+                  (a.name in ("ex_nihilo", "amazing_grace", "god_salvation")) == positive
+                  else "nullification_bad")
+        if g.nullification_window:
+            winner = g.nullification_window(source, q, cause, reason)
+            if not winner:
+                return not positive
+            source, cause = winner, "nullification"
+            positive = not positive
+            continue
         for who in g.order():
             if g.respond(
                 who,
                 ("nullification",),
                 target=q,
-                reason="nullification_good"
-                if (
-                    (a.name in ("ex_nihilo", "amazing_grace", "god_salvation"))
-                    == positive
-                )
-                else "nullification_bad",
+                reason=reason,
             ):
                 positive = not positive
                 break

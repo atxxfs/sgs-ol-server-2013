@@ -7,7 +7,8 @@ import threading
 import time
 
 from . import game_protocol as wire
-from .ai import SmartAI
+from .actions import responses
+from .ai import SmartAI, keep
 from .engine import PHASES
 from .model import Action, Card
 from .wire_ids import GENERAL, SPELL
@@ -29,7 +30,7 @@ class Match:
         self.seats = {p: i for i, p in enumerate(game.players)}
         self.closed = threading.Event()
         self.guard = threading.RLock()
-        self.pending = None
+        self.pending = {}
         self.ai = SmartAI()
         self.positions = {c: (PILE, NONE) for c in game.pile}
         self.stats = {}
@@ -58,11 +59,7 @@ class Match:
             self.wake(seat)
 
     def wake(self, seat):
-        if self.pending and self.pending[0] == seat:
-            try:
-                self.pending[1].put_nowait(None)
-            except queue.Full:
-                pass
+        self.submit(seat, None, None)
 
     def trusteeship(self, seat, flag):
         with self.guard:
@@ -75,14 +72,18 @@ class Match:
 
     def submit(self, seat, mid, data):
         with self.guard:
-            if self.pending and self.pending[0] == seat:
+            inbox = self.pending.get(seat)
+            if inbox is not None:
                 try:
-                    self.pending[1].put_nowait((mid, data))
+                    inbox.put_nowait((seat, mid, data))
                 except queue.Full:
                     pass
 
     def run(self):
         self.game.observer = self.event
+        self.game.ask_empty = True
+        self.game.nullification_window = self.nullification_window
+        self.game.select_discards = self.select_discards
         for p in self.game.players:
             p.controller = self.choose
         try:
@@ -101,11 +102,162 @@ class Match:
             return result
         finally:
             self.game.observer = None
+            self.game.ask_empty = False
+            self.game.nullification_window = self.game.select_discards = None
             self.closed.set()
 
-    def bot_delay(self):
-        if self.closed.wait(random.uniform(2, 4)):
+    def delay_seconds(self, low, high):
+        return random.uniform(low, high)
+
+    def bot_delay(self, low=2, high=4):
+        if self.closed.wait(self.delay_seconds(low, high)):
             raise MatchClosed()
+
+    def counter_delay(self, opts):
+        return self.delay_seconds(2, 4) if opts else self.delay_seconds(1, 3)
+
+    def manual(self, seat):
+        return seat in self.clients and seat not in self.trust
+
+    def select_discards(self, p, count):
+        seat = self.seats[p]
+        inbox = queue.Queue(maxsize=16)
+        with self.guard:
+            manual = self.manual(seat)
+            if manual:
+                self.pending[seat] = inbox
+            self.send(21214, struct.pack("<IBBI", self.seconds, seat, 2, count))
+        if manual:
+            by_id = {wire.card_id(c): c for c in p.hand}
+            end = time.monotonic() + self.seconds
+            try:
+                while self.manual(seat) and not self.closed.is_set():
+                    _, mid, body = inbox.get(timeout=max(0, end - time.monotonic()))
+                    if mid != 21209:
+                        continue
+                    try:
+                        reply = wire.decode(mid, body)
+                    except (struct.error, ValueError):
+                        continue
+                    if (reply.seat == seat and len(reply.cards) == len(set(reply.cards)) == count
+                            and all(i in by_id for i in reply.cards)):
+                        return [by_id[i] for i in reply.cards]
+            except queue.Empty:
+                pass
+            finally:
+                with self.guard:
+                    self.pending.pop(seat, None)
+        self.bot_delay()
+        return sorted(p.hand, key=keep)[:count]
+
+    def nullification_window(self, source, target, cause, reason):
+        """One shared counterspell window. Only the engine thread commits a winner."""
+        while True:
+            winner = self.ask_nullification(source, target, cause, reason)
+            if winner is None:
+                return None
+            if self.game.resolve_response(*winner, target=target):
+                return winner[0]
+            # An exposed Guhuo spent its card but did not counter the trick.
+
+    def ask_nullification(self, source, target, cause, reason):
+        self.sync()
+        game = self.game
+        eligible = {self.seats[p]: tuple(responses(game, p, ("nullification",))) for p in game.order()}
+        target_id, source_id = self.seats[target], self.seats[source]
+        spell = SPELL[cause]
+        inbox = queue.Queue(maxsize=64)
+        end = time.monotonic() + self.seconds
+        refresh = time.monotonic() + self.seconds / 2
+        bots = {}
+        waiting = set(eligible)
+        with self.guard:
+            for seat, opts in eligible.items():
+                if self.manual(seat):
+                    self.pending[seat] = inbox
+                else:
+                    bots[seat] = time.monotonic() + self.counter_delay(opts)
+            self.send(21217, struct.pack("<IBBBHH", self.seconds, 250, target_id,
+                                         source_id, spell, SPELL["nullification"]))
+            for seat, client in self.viewers:
+                if seat in waiting and self.manual(seat) and not eligible[seat]:
+                    client.send(*self.pass_prompt(seat, target_id, source_id, SPELL["nullification"]))
+            self.show_timers(eligible)
+        winner = None
+        try:
+            while waiting and not self.closed.is_set():
+                now = time.monotonic()
+                for seat in waiting:
+                    if seat not in bots and not self.manual(seat):
+                        bots[seat] = now + self.counter_delay(eligible[seat])
+                if now >= refresh:
+                    # Keep all public timers identical. A private empty selector
+                    # can expire locally without sending a cancellation.
+                    for seat, client in self.viewers:
+                        if seat in waiting and seat not in bots and not eligible[seat]:
+                            client.send(*self.pass_prompt(seat, target_id, source_id, SPELL["nullification"]))
+                    self.show_timers(eligible)
+                    refresh = now + self.seconds / 2
+                due = [i for i in waiting if i in bots and bots[i] <= now]
+                if due:
+                    seat = min(due, key=bots.get)
+                    p = game.players[seat]
+                    action = self.ai(game, p, reason, eligible[seat], True, {"target": target})
+                else:
+                    deadlines = [refresh] + [bots[i] for i in waiting if i in bots]
+                    timed = [i for i in waiting if i not in bots and eligible[i]]
+                    if timed:
+                        if now >= end:
+                            waiting.difference_update(timed)
+                            continue
+                        deadlines.append(end)
+                    try:
+                        seat, mid, body = inbox.get(timeout=max(0, min(deadlines) - now))
+                    except queue.Empty:
+                        continue
+                    if seat not in waiting or seat in bots:
+                        continue
+                    if mid is None:
+                        continue
+                    try:
+                        reply = wire.decode(mid, body)
+                    except (ValueError, struct.error):
+                        continue
+                    if reply.seat != seat:
+                        continue
+                    p = game.players[seat]
+                    action = wire.match_reply(mid, reply, reason, p, eligible[seat], True,
+                                              self.seats, spell, (target_id,))
+                    if not eligible[seat]:
+                        if not self.pass_reply(mid, reply, SPELL["nullification"]):
+                            continue
+                        action = None
+                    if action is wire.INVALID:
+                        continue
+                waiting.remove(seat)
+                if action is not None:
+                    winner = (p, action)
+                    break
+        finally:
+            with self.guard:
+                self.pending.clear()
+            # Zero triggers clear the local selector without closing Wugu's table window.
+            self.send(21265, struct.pack("<IBBHHB", 0, 250, source_id, 0, 0, 0))
+        if self.closed.is_set():
+            raise MatchClosed()
+        return winner
+
+    def show_timers(self, seats):
+        for seat in seats:
+            self.send(21259, bytes((seat, self.seconds, self.seconds)))
+
+    def pass_prompt(self, seat, target, source, spell):
+        # OPT_DEALCARD has an explicit OK/Cancel pair even for an empty hand.
+        return 21215, struct.pack("<IBBBHHI", self.seconds, seat, target, source, spell, 22, target)
+
+    @staticmethod
+    def pass_reply(mid, reply, spell):
+        return mid == 21220 and reply.kind == 16 and reply.spell == spell and reply.params == (0,)
 
     def choose(self, game, p, prompt, opts, optional, context):
         if self.closed.is_set():
@@ -131,11 +283,14 @@ class Match:
                 self.cost = None
                 return None
         packet = wire.prompt_packet(self.seconds, seat, prompt, opts, context, self.source, cause)
+        names = context.get("names", ())
+        confirm_pass = not opts and names and names[0] != "peach"
+        private_packet = self.pass_prompt(seat, context["target_seat"], self.source, cause) if confirm_pass else packet
         inbox = queue.Queue(maxsize=16)
         with self.guard:
-            human = seat in self.clients and seat not in self.trust
+            human = self.manual(seat)
             if human:
-                self.pending = (seat, inbox)
+                self.pending[seat] = inbox
             if prompt == "gongxin":
                 target = context["target_seat"]
                 cards = context["visible_cards"]
@@ -147,26 +302,38 @@ class Match:
                     elif seat == 0 or seat == 1:
                         client.send(21224, struct.pack("<BIH", 2, self.seconds, 0))
             else:
-                self.send(*packet)
+                for i, client in self.viewers:
+                    client.send(*(private_packet if human and i == seat else packet))
         if not human:
-            self.bot_delay()
+            self.bot_delay(*((1, 3) if names and not opts else (2, 4)))
             return self.ai(game, p, prompt, opts, optional, context)
         deadline = time.monotonic() + self.seconds
         flame_targets = None
         try:
-            while time.monotonic() < deadline and not self.closed.is_set():
+            manual_pass = not opts and (prompt == "play" or names)
+            refresh = time.monotonic() + self.seconds / 2
+            while self.manual(seat) and (manual_pass or time.monotonic() < deadline) and not self.closed.is_set():
+                now = time.monotonic()
+                if manual_pass and now >= refresh:
+                    with self.guard:
+                        if self.manual(seat):
+                            self.clients[seat].send(*private_packet)
+                    refresh = now + self.seconds / 2
                 try:
-                    packet = inbox.get(timeout=max(0, deadline - time.monotonic()))
+                    _, mid, data = inbox.get(timeout=max(0, (refresh if manual_pass else deadline) - now))
                 except queue.Empty:
+                    continue
+                if mid is None:
                     break
-                if packet is None:
-                    break
-                mid, data = packet
                 try:
                     reply = wire.decode(mid, data)
                 except (ValueError, struct.error):
                     continue
                 if reply.seat != seat and mid != 21225:
+                    continue
+                if confirm_pass:
+                    if self.pass_reply(mid, reply, cause):
+                        return None
                     continue
                 if mid == 21212 and prompt == "play" and reply.spell == SPELL["smallyeyan"]:
                     if any(a.name.endswith("yeyan") and tuple(self.seats[q] for q in a.targets) == reply.targets
@@ -210,7 +377,10 @@ class Match:
                     if self.accept_display(seat, reply.cards):
                         return self.selected_card(key, opts, optional)
                     continue
-                result = wire.match_reply(mid, reply, prompt, p, opts, optional, self.seats, cause)
+                response_targets = (context["target_seat"],) if names else ()
+                if names and cause == SPELL["savage_assault"]:
+                    response_targets += (self.source,)
+                result = wire.match_reply(mid, reply, prompt, p, opts, optional, self.seats, cause, response_targets)
                 if result is not wire.INVALID:
                     if prompt == "yiji_cards" and mid == 21209:
                         self.followups[seat, "yiji_give"] = game.players[reply.to_seat]
@@ -221,9 +391,13 @@ class Match:
                     return result
         finally:
             with self.guard:
-                self.pending = None
+                self.pending.pop(seat, None)
         if self.closed.is_set():
             raise MatchClosed()
+        if self.manual(seat) and optional and (names or prompt == "play"):
+            return None
+        if not self.manual(seat):
+            self.bot_delay(*((1, 3) if names and not opts else (2, 4)))
         return self.ai(game, p, prompt, opts, optional, context)
 
     def selected_card(self, key, opts, optional):
@@ -291,6 +465,8 @@ class Match:
             if data["phase"] == "start":
                 self.send(21213, bytes((seat, 0)))
             self.send(21213, bytes((seat, 1 + PHASES.index(data["phase"]))))
+            if data["phase"] in ("discard", "finish") and not p.hand and not self.manual(seat):
+                self.bot_delay(0.5, 0.5)
         elif event == "turn_end":
             self.send(21213, bytes((seat, 7)))
         elif event == "killed":
@@ -331,6 +507,10 @@ class Match:
                 target = data.get("target")
                 targets = (self.seats[target],) if target in self.seats else ()
                 self.send(21212, wire.spell_packet(seat, skill, GENERAL[p.general], targets=targets))
+        elif event == "tuxi":
+            self.cause, self.source = SPELL["tuxi"], seat
+            self.send(21212, wire.spell_packet(seat, self.cause, GENERAL[p.general],
+                                               targets=[self.seats[q] for q in data["targets"]]))
         elif event in ("judge_card", "judged"):
             skill = wire.spell_id(data["reason"])
             if skill:
@@ -351,6 +531,8 @@ class Match:
                     self.cost = None
             ids = tuple(map(wire.card_id, a.cards))
             targets = tuple(self.seats[q] for q in a.targets)
+            if event == "response_choice" and not targets and data.get("target") is not None:
+                targets = (self.seats[data["target"]],)
             if a.skill or a.name.startswith("@") or not ids:
                 paid = self.cost[2] if a.name.startswith("@") and self.cost else ids
                 params = wire.claim(a) if a.skill == "guhuo" else (0, 0)

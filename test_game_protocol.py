@@ -3,9 +3,11 @@ import unittest
 
 from chibi import game_protocol as wire
 from chibi.cards import deck
+from chibi.cards import tricks
+from chibi.actions import legal_actions
 from chibi.engine import Game
 from chibi.generals import GENERALS
-from chibi.match import Match
+from chibi.match import DISCARD, HAND, Match
 from chibi.model import Action
 from chibi.wire_ids import GENERAL, PHYSICAL, SPELL
 
@@ -71,3 +73,192 @@ class GameProtocolTest(unittest.TestCase):
         self.assertEqual(self.match(21209, body, "choose_card", ["hand"]), "hand")
         with self.assertRaises(struct.error):
             wire.decode(21209, body[:-1])
+
+
+class TableClient:
+    def __init__(self):
+        self.packets = []
+        self.on_send = None
+
+    def send(self, mid, data):
+        self.packets.append((mid, data))
+        if self.on_send:
+            self.on_send(mid, data)
+
+
+class MatchInteractionTest(unittest.TestCase):
+    def setUp(self):
+        self.g = Game("05p", 7)
+        for _ in range(5):
+            self.g.add_ai()
+        self.g.assign_roles()
+        self.p, self.q, self.t = self.g.players[:3]
+        self.client = TableClient()
+        self.m = Match(self.g, {0: self.client}, 1)
+        self.g.observer = self.m.event
+        self.g.ask_empty = self.m.revealed = True
+        self.g.select_discards = self.m.select_discards
+        self.delays = []
+        self.m.delay_seconds = self.delay
+        for p in self.g.players:
+            self.g.set_general(p, "caocao", full=True)
+            p.skills.clear()
+            p.controller = self.m.choose
+        self.m.sync()
+
+    def delay(self, low, high):
+        self.delays.append((low, high))
+        return 0
+
+    def give(self, p, name):
+        card = next(c for c in self.g.pile if c.name == name)
+        self.g.pile.remove(card)
+        p.hand.append(card)
+        self.m.sync()
+        return card
+
+    def use_packet(self, seat, card, *targets):
+        return struct.pack("<BHBB", seat, wire.card_id(card), len(targets), 0) + bytes(targets)
+
+    def test_lightning_and_aoe_reply_targets(self):
+        card = self.give(self.p, "lightning")
+        self.client.on_send = lambda mid, data: self.m.submit(0, 21210, self.use_packet(0, card)) if mid == 21214 else None
+        action = self.g.choose(self.p, "play", legal_actions(self.g, self.p), True)
+        self.g.play_action(self.p, action)
+        self.assertEqual(self.p.delayed, {"lightning": card})
+        for cause, name in (("savage_assault", "slash"), ("archery_attack", "jink")):
+            with self.subTest(cause=cause):
+                self.m.cause, self.m.source = SPELL[cause], 2
+                card = self.give(self.p, name)
+                good_target = 2 if cause == "savage_assault" else 1
+                def reply(mid, body):
+                    if mid == 21215:
+                        self.m.submit(0, 21210, self.use_packet(0, card, good_target))
+                self.client.on_send = reply
+                bad = wire.decode(21210, self.use_packet(0, card, 4))
+                self.assertIs(wire.match_reply(21210, bad, "response", self.p, [Action(name, (card,))],
+                                               True, self.m.seats, SPELL[cause], (1, 2)), wire.INVALID)
+                result = self.g.respond(self.p, (name,), target=self.q)
+                self.assertEqual(result.cards, (card,))
+                self.assertIn(card, self.g.discard)
+                self.assertIn((21210, self.use_packet(0, card, 1)), self.client.packets)
+
+    def test_counters_share_timers_and_only_one_wins_each_window(self):
+        other = TableClient()
+        self.m.clients[1] = other
+        self.m.viewers = tuple(self.m.clients.items())
+        first = self.give(self.p, "nullification")
+        second = self.give(self.q, "nullification")
+        windows = []
+        def reply(mid, data):
+            if mid == 21217:
+                _, seat, target, source, cause, _ = struct.unpack("<IBBBHH", data)
+                windows.append((seat, target, source, cause))
+                if len(windows) == 1:
+                    self.m.submit(0, 21210, self.use_packet(0, first, 2))
+                    self.m.submit(1, 21210, self.use_packet(1, second, 2))
+                elif len(windows) == 2:
+                    self.assertIn(second, self.q.hand)
+                    self.m.submit(1, 21210, self.use_packet(1, second, 2))
+                self.assertLessEqual(len(windows), 3)
+            if mid == 21215:
+                _, seat, _, _, spell, kind, _ = struct.unpack("<IBBBHHI", data)
+                self.assertEqual(kind, 22)
+                self.m.submit(seat, 21220, wire.option_packet(seat, 16, spell, [0]))
+        self.client.on_send = other.on_send = reply
+        # Only one client records the public opening packet.
+        other.on_send = lambda mid, data: reply(mid, data) if mid == 21215 else None
+        self.client.packets.clear()
+        self.g.nullification_window = self.m.nullification_window
+        self.assertFalse(tricks.cancelled(self.g, self.p, self.t, Action("duel")))
+        self.assertEqual(windows, [(250, 2, 0, SPELL["duel"]), (250, 2, 0, SPELL["nullification"]),
+                                   (250, 2, 1, SPELL["nullification"])])
+        for client in (self.client, other):
+            timers = [data[0] for mid, data in client.packets if mid == 21259]
+            self.assertEqual(timers, list(range(5)) * 3)
+            self.assertEqual(sum(mid == 21265 for mid, _ in client.packets), 3)
+        self.assertEqual(self.g.discard, [first, second])
+
+    def test_empty_play_survives_timeout_until_discard(self):
+        prompts = []
+        def reply(mid, data):
+            if mid == 21214:
+                prompts.append(data)
+                self.assertLessEqual(len(prompts), 4)
+                kind = 1 if len(prompts) == 4 else 2
+                self.m.submit(0, 21219, struct.pack("<BH", 0, kind))
+        self.client.on_send = reply
+        self.assertIsNone(self.g.choose(self.p, "play", (), True))
+        self.assertEqual(len(prompts), 4)
+
+    def test_empty_aoe_cancel_and_rescue_order(self):
+        self.m.source, self.m.cause = 1, SPELL["archery_attack"]
+        self.p.hp = 1
+        # Leave the lord alive so the room can continue after the rescue.
+        self.give(self.q, "peach")
+        prompts = []
+        rescues = []
+        def reply(mid, data):
+            if mid == 21215 and data[4] == 0:
+                _, seat, _, _, spell, kind, _ = struct.unpack("<IBBBHHI", data)
+                self.assertEqual((kind, self.p.hp), (22, 1))
+                prompts.append(kind)
+                self.assertLessEqual(len(prompts), 2)
+                reply_spell = SPELL["nullification"] if len(prompts) == 1 else spell
+                self.m.submit(seat, 21220, wire.option_packet(seat, 16, reply_spell, [0]))
+            elif mid == 21217:
+                _, seat, target, _, _, spell = struct.unpack("<IBBBHH", data)
+                self.assertEqual((target, spell), (0, SPELL["peach"]))
+                rescues.append(seat)
+                if seat == 0:
+                    self.assertEqual(self.p.hp, 0)
+                    self.m.submit(seat, 21219, struct.pack("<BH", seat, 2))
+        self.client.on_send = reply
+        self.g.current = self.t
+        self.m.ai = lambda g, p, prompt, opts, optional, ctx: next(iter(opts), None)
+        if not self.g.respond(self.p, ("jink",), target=self.q):
+            self.g.damage(self.q, self.p)
+        self.assertEqual(len(prompts), 2)
+        self.assertEqual(rescues, [2, 3, 4, 0, 1])
+        self.assertEqual(self.delays.count((1, 3)), 3)
+        self.assertEqual(self.p.hp, 1)
+
+    def test_tuxi_broadcast_then_two_private_transfers(self):
+        self.p.skills.add("tuxi")
+        first = self.give(self.q, "slash")
+        second = self.give(self.t, "jink")
+        observer = TableClient()
+        self.m.viewers += ((3, observer),)
+        self.client.packets.clear()
+        def reply(mid, data):
+            if mid == 21217:
+                self.m.submit(0, 21212, wire.spell_packet(0, SPELL["tuxi"], GENERAL["caocao"], targets=(2, 1)))
+        self.client.on_send = reply
+        self.assertTrue(self.g.emit("phase", self.p, phase="draw")["cancel"])
+        for client, visible in ((self.client, 1), (observer, 0)):
+            skill, *moves = [(mid, data) for mid, data in client.packets if mid in (21209, 21212)]
+            self.assertEqual(wire.decode(*skill).targets, (2, 1))
+            self.assertEqual(len(moves), 2)
+            for (mid, data), owner in zip(moves, (2, 1)):
+                self.assertEqual(mid, 21209)
+                fields = wire.MOVE.unpack_from(data)
+                self.assertEqual(fields[:4], (HAND, HAND, owner, 0))
+                self.assertEqual(fields[6:], (0, SPELL["tuxi"], 1, visible))
+        self.assertEqual(self.p.hand, [second, first])
+
+    def test_ai_discard_batch_and_empty_phase_timing(self):
+        self.q.hp = 1
+        for name in ("slash", "jink", "peach"):
+            self.give(self.q, name)
+        self.client.packets.clear()
+        self.q.phase = "discard"
+        cards = self.g.phase_discard(self.q, len(self.q.hand) - self.g.hand_limit(self.q))
+        moves = [wire.MOVE.unpack_from(data) for mid, data in self.client.packets if mid == 21209]
+        self.assertEqual([(m[0], m[1], m[-2]) for m in moves], [(HAND, DISCARD, 2)])
+        self.assertEqual(self.g.discard, cards)
+        self.assertEqual(len(self.q.hand), 1)
+        self.delays.clear()
+        self.assertIsNone(self.g.choose(self.t, "play", (), True))
+        for phase in ("discard", "finish"):
+            self.g.emit("phase", self.t, phase=phase)
+        self.assertEqual(self.delays, [(2, 4), (0.5, 0.5), (0.5, 0.5)])

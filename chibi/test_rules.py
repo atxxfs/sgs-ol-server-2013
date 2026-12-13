@@ -233,21 +233,19 @@ class TestClientRules(unittest.TestCase):
         self.assertEqual((len(q.hand), len(t.hand), q.hp, t.hp),
                          (before[0] - 3, before[1] - 1, *before[2:]))
 
-    def test_tuxi_resolves_before_next_reply(self):
+    def test_tuxi_selects_both_targets_before_moving_cards(self):
         g, p, q, t = self.g, self.p, self.q, self.t
         p.skills.add("tuxi")
         sizes = []
         def choose(game, who, prompt, opts, optional, ctx):
             if prompt == "tuxi":
                 sizes.append(len(p.hand))
-                if len(sizes) == 2:
-                    self.assertNotIn(q, opts)
-                    return t
-                return q
+                self.assertIn((q, t), opts)
+                return (q, t)
             return passive(game, who, prompt, opts, optional, ctx)
         p.controller = choose
         self.assertTrue(g.emit("phase", p, phase="draw")["cancel"])
-        self.assertEqual(sizes, [len(p.hand) - 2, len(p.hand) - 1])
+        self.assertEqual(sizes, [len(p.hand) - 2])
 
     def test_yiji_private_cards_order_group_and_keep(self):
         g, p, q = self.g, self.p, self.q

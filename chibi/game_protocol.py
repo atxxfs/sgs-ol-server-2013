@@ -167,6 +167,8 @@ def prompt_packet(seconds, seat, prompt, opts, context, source, cause):
         return 21214, struct.pack("<IBB", seconds, seat, 1)
     if prompt == "discard":
         return 21214, struct.pack("<IBBI", seconds, seat, 2, 1)
+    if prompt == "tuxi":
+        return 21217, struct.pack("<IBBBHH", seconds, seat, NO_SEAT, seat, 0, SPELL["tuxi"])
     names = context.get("names", ())
     skill = spell_id(prompt) or cause
     kind = {"choose_card": 1, "amazing_grace": 9, "pindian": 20, "kylin_bow": 10,
@@ -194,7 +196,7 @@ def prompt_packet(seconds, seat, prompt, opts, context, source, cause):
     return 21215, struct.pack("<IBBBHHI", seconds, seat, target, source, skill, kind, 0)
 
 
-def match_reply(mid, reply, prompt, p, opts, optional, seats, cause):
+def match_reply(mid, reply, prompt, p, opts, optional, seats, cause, response_targets=()):
     if prompt == "general":
         if mid == 21225:
             return next((n for n in opts if GENERAL[n] == reply.params[0]), INVALID)
@@ -204,8 +206,12 @@ def match_reply(mid, reply, prompt, p, opts, optional, seats, cause):
             return next((n for n in opts if COUNTRY[n] == reply.params[1]), INVALID)
         return INVALID
     if mid == 21219:
-        if optional and (reply.kind == 2 or prompt == "play" and reply.kind == 1):
+        if optional and reply.kind == (1 if prompt == "play" else 2):
             return None
+        return INVALID
+    if prompt == "tuxi":
+        if mid == 21212 and reply.spell == SPELL["tuxi"] and not reply.cards:
+            return next((group for group in opts if tuple(seats[q] for q in group) == reply.targets), INVALID)
         return INVALID
     if mid == 21221:
         if prompt == "fanjian":
@@ -251,6 +257,10 @@ def match_reply(mid, reply, prompt, p, opts, optional, seats, cause):
             if not opt.name.startswith("@") and tuple(map(card_id, opt.cards)) != reply.cards:
                 continue
             targets = tuple(seats[q] for q in opt.targets)
+            if prompt == "play" and opt.name == "lightning" and targets == (seats[p],) and not reply.targets:
+                return opt
+            if not targets and len(reply.targets) == 1 and reply.targets[0] in response_targets:
+                return opt
             if targets == reply.targets or (not targets and reply.targets == (seats[p],)):
                 return opt
         elif opt is True and mid == 21212 and reply.spell == (spell_id(prompt) or cause):

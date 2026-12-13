@@ -175,6 +175,11 @@ class SmartAI:
         return score
 
     def __call__(self, g, p, prompt, opts, optional, ctx):
+        if not opts:
+            return None
+        if prompt == "tuxi":
+            enemies = [group for group in opts if all(self.enemy(g, p, q) > 0 for q in group)]
+            return max(enemies, key=lambda group: sum(self.enemy(g, p, q) for q in group), default=None)
         first = opts[0]
         target = ctx.get("target")
         enemy = self.enemy(g, p, target) if target else 0

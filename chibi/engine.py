@@ -50,6 +50,9 @@ class Game:
         self.intent = {}
         self.dying = set()
         self.observer = None
+        self.nullification_window = None
+        self.select_discards = None
+        self.ask_empty = False
 
     def notify(self, event, p, **data):
         if self.observer:
@@ -82,7 +85,7 @@ class Game:
 
     def choose(self, p, prompt, options, optional=False, **context):
         opts = tuple(options)
-        if not opts:
+        if not opts and not (self.ask_empty and optional and (prompt == "play" or context.get("names"))):
             return None
         result = p.controller(self, p, prompt, opts, optional, context)
         if result is None and optional:
@@ -256,6 +259,21 @@ class Game:
                 q, card, dest, reason="discard" if dest is self.discard else "transfer"
             )
         return card
+
+    def phase_discard(self, p, count):
+        if not count or self.select_discards is None:
+            return self.drop(p, count, p.hand)
+        cards = self.select_discards(p, count)
+        if len(cards) != count or len(set(cards)) != count or not set(cards) <= set(p.hand):
+            raise ValueError("invalid discard selection")
+        for c in cards:
+            p.hand.remove(c)
+        self.discard.extend(cards)
+        p.turn["discarded_hand_count"] = p.turn.get("discarded_hand_count", 0) + count
+        for i, c in enumerate(cards):
+            self.emit("lost", p, zone="hand", card=c, reason="discard", dest=self.discard,
+                      last_in_batch=i == count - 1)
+        return cards
 
     def clear(self, p, zones):
         for c in list(zones):
@@ -502,8 +520,11 @@ class Game:
                                 return a
         opts = responses(self, p, names)
         a = self.choose(p, reason, opts, True, target=target, names=names)
+        return self.resolve_response(p, a, target)
+
+    def resolve_response(self, p, a, target=None):
         if a:
-            self.notify("response_choice", p, action=a)
+            self.notify("response_choice", p, action=a, target=target)
             if not self.pay(p, a):
                 return None
             self.finish_cards(a.cards)
@@ -678,7 +699,7 @@ class Game:
                     self.play_action(p, a)
             elif phase == "discard":
                 count = max(0, len(p.hand) - self.hand_limit(p))
-                discarded = self.drop(p, count, p.hand)
+                discarded = self.phase_discard(p, count)
                 self.emit("discarded", p, cards=discarded)
         self.emit("turn_end", p)
 
