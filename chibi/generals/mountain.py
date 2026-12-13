@@ -58,10 +58,11 @@ def activate(g, p, s, ts):
         g.equip_card(q, c)
         g.draw(p, 1)
     elif not q.marks["hunzi"] or g.invoke(q, "accept_zhiba"):
-        a = g.choose(p, "pindian", p.hand)
-        b = g.choose(q, "pindian", q.hand)
+        a = g.choose(p, "pindian", p.hand, target=q)
+        b = g.choose(q, "pindian", q.hand, target=p)
         g.move(p, a, g.table)
         g.move(q, b, g.table)
+        g.notify("pindian_result", p, target=q, cards=(a, b))
         if a.rank <= b.rank and g.invoke(q, "zhiba_obtain"):
             for c in (a, b):
                 g.table.remove(c)
@@ -84,7 +85,9 @@ def acquire(g, p, n):
         and name
         not in ("zuoci", "shenzhugeliang", "shenlubu", "shenzhouyu", "shenguanyu")
     ]
-    p.forms.extend(g.rng.sample(pool, min(len(pool), n)))
+    acquired = g.rng.sample(pool, min(len(pool), n))
+    p.forms.extend(acquired)
+    g.notify("forms", p, names=acquired)
 
 
 def transform(g, p, required=False):
@@ -103,6 +106,7 @@ def transform(g, p, required=False):
         p.borrowed = s
         p.skills.add(s)
         p.kingdom, p.female = GENERALS[n][1], GENERALS[n][3]
+        g.notify("transformed", p, form=n, skill=s)
 
 
 def qiaobian(g, p, ph, d):

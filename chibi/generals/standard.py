@@ -188,6 +188,7 @@ def event(g, e, p, d):
         for _ in range(d["amount"]):
             if g.invoke(p, "yiji"):
                 cards = g.take_many(2)
+                g.notify("show_cards", p, cards=cards, skill="yiji")
                 while cards and g.others(p):
                     groups = [(c,) for c in cards]
                     if len(cards) == 2:

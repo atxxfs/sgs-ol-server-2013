@@ -90,6 +90,7 @@ def activate(g, p, s, ts):
 
 def exchange(g, p):
     stars = p.piles["stars"]
+    g.notify("exchange", p)
     kept = choose_many(g, p, "qixing_take", stars, 0, min(len(stars), len(p.hand)))
     cost = choose_many(g, p, "qixing_put", p.hand, len(kept), len(kept))
     for c in kept:
@@ -119,6 +120,7 @@ def event(g, e, p, d):
             clear_weather(g, p)
         if ph == "draw" and p.has("shelie") and g.invoke(p, "shelie"):
             shown = g.take_many(5)
+            g.notify("show_cards", p, cards=shown, skill="shelie")
             for suit in dict.fromkeys(c.suit for c in shown):
                 c = g.choose(p, "shelie_take", [x for x in shown if x.suit == suit])
                 shown.remove(c)

@@ -5,8 +5,11 @@ from dataclasses import dataclass, field
 from itertools import count
 import struct
 import threading
+import logging
 
 from chibi.engine import Game
+from chibi.match import Match, MatchClosed
+from chibi import game_protocol
 
 
 # Enabled SectionS entries in config/global/simplified.sgsc, Modes.xml.
@@ -21,7 +24,7 @@ SIT = struct.Struct("<II16sBB4I")
 RULE = struct.Struct("<I50s16sIBB????BB")
 PAGE_HEADER = struct.Struct("<IH")
 REQUESTS = {20401, 20403, 20414, 20501, 20539, 20505, 20507, 20515, 20519,
-            21203, 21206}
+            21203, 21206, 20811, 20813, 21229, 21253} | game_protocol.REQUESTS
 
 
 def unpack(layout, data):
@@ -97,6 +100,7 @@ class Room:
     seconds: int = 15
     mute: bool = False
     game: Game = field(init=False)
+    match: Match | None = None
 
     def __post_init__(self):
         ruleset = "standard" if self.channel[0] in (1, 5) else "military"
@@ -170,7 +174,20 @@ class Lobby:
     def dispatch(self, client, message, data):
         with self.lock:
             p = self.users[client]
-            if message == 20401:
+            if message in game_protocol.REQUESTS:
+                if p.room and p.room.match:
+                    p.room.match.submit(p.seat, message, data)
+            elif message == 21229:
+                seat, flag = unpack("<BB", data)
+                if p.room and p.room.match and seat == p.seat and flag in (1, 2):
+                    p.room.match.trusteeship(seat, flag)
+            elif message == 21253 and not data and p.room and p.room.match:
+                p.send(21254, p.room.match.discard_packet)
+            elif message in (20811, 20813):
+                if len(data) >= 8:
+                    goods, base = struct.unpack_from("<II", data)
+                    p.send(20812, struct.pack("<IIBIII", 3, 1, 0, p.account.id, goods, base))
+            elif message == 20401:
                 self.enter_page(p, *unpack(PAGE.format, data))
             elif message == 20403:
                 if not p.room:
@@ -351,6 +368,8 @@ class Lobby:
 
     def remove_seat(self, p, reason):
         room = p.room
+        if room.match:
+            room.match.disconnect(p.seat)
         del room.seats[p.seat]
         for u in room.humans():
             u.send(20509, struct.pack("<iIBI", reason, p.account.id, p.seat, 0))
@@ -386,6 +405,33 @@ class Lobby:
                 u.send(20517, r.rule(False, u))
             self.changed(r.channel)
 
+    def run_match(self, room, match):
+        try:
+            match.run()
+        except MatchClosed:
+            return
+        except Exception:
+            logging.getLogger("sgs").exception("Game failed in room %s", room.id)
+        finally:
+            with self.lock:
+                if room.humans() and room.match is match:
+                    room.match = None
+                    room.__post_init__()
+                    for seat in range(room.capacity):
+                        u = room.seats.get(seat)
+                        if u is None:
+                            uid = next(self.bot_ids)
+                            u = room.seats[seat] = Bot(uid, f"AI-{uid}", seat)
+                        if isinstance(u, Bot):
+                            room.game.add_ai(u.nickname)
+                        else:
+                            u.ready = False
+                            room.game.join(u.account.nickname)
+                    for u in room.humans():
+                        u.send(21205, struct.pack("<H", room.capacity) + b"".join(
+                            struct.pack("<B?", i, x.ready) for i, x in sorted(room.seats.items())))
+                    self.changed(room.channel)
+
     def start(self, p):
         r = p.room
         if not r:
@@ -418,4 +464,7 @@ class Lobby:
                     if member.role == "lord" or seat == u.seat:
                         u.send(21223, bytes((FIGURES[member.role], seat, 1)))
             self.changed(r.channel)
+            r.match = Match(r.game, {u.seat: u for u in r.humans()}, r.seconds)
+            threading.Thread(target=self.run_match, args=(r, r.match),
+                             name=f"room-{r.id}", daemon=True).start()
 

@@ -29,6 +29,7 @@ def take_judgment(g, p, c, dest):
 
 def peek(g, p, count, hearts=False):
     top = g.take_many(count)
+    g.notify("show_cards", p, cards=top, skill="xinzhan" if hearts else "guanxing")
     if hearts:
         for c in choose_many(
             g, p, "xinzhan_hearts", [c for c in top if c.suit == "heart"], 0, len(top)

@@ -167,9 +167,60 @@ class LobbyTest(unittest.TestCase):
                 self.assertEqual(owner.get(21223), bytes((1, 0, 1)))
                 if human_seat:
                     self.assertEqual(owner.get(21223), bytes((figures[human_seat], human_seat, 1)))
+                offer = owner.get(21224)
+                self.assertEqual(offer[0], 2 if human_seat else 1)
+                self.assertEqual((len(offer) - 7) % 3, 0)
                 owner.send(21206, struct.pack("<i", 1))
                 self.assertEqual(owner.get(21207), struct.pack("<i", 7))
                 owner.send(20505, struct.pack("<?I", True, 1))
                 self.assertEqual(struct.unpack("<HHI", owner.get(20506)), (1, 1, rid))
                 self.assertEqual(viewer.page(mode), (1, []))
+
+    def test_play_two_matches_in_same_room(self):
+        import time
+        from chibi.match import Match
+
+        # Keep the socket writer concurrent, without spending minutes on bot timers.
+        self.stack.enter_context(patch.object(Match, "bot_delay", lambda _: time.sleep(0.002)))
+        for mode, capacity in ((5, 5), (15, 8)):
+            owner = self.connect()
+            owner.page(mode)
+            rid = owner.create(b"play", capacity)
+            for seed in (17, 23):
+                room = self.gateway.lobby.rooms[mode, 3][rid]
+                room.game.rng.seed(seed)
+                owner.send(21206, struct.pack("<i", 1))
+                owner.get(21207)
+                slots = list(struct.iter_unpack("<IB", owner.get(21208)[1:]))
+                seat = next(s for uid, s in slots if uid == room.master.account.id)
+                picked = None
+                generals = []
+                first_turn = None
+                draws = {}
+                while True:
+                    mid, payload = server.read_packet(owner.stream)
+                    if mid == 21224 and payload[0] == 1:
+                        picked = struct.unpack_from("<H", payload, 7)[0]
+                        owner.send(21225, struct.pack("<H", picked))
+                        owner.send(21229, bytes((seat, 2)))
+                    elif mid == 21227:
+                        generals.append(dict((s, g) for s, g, _ in
+                                             struct.iter_unpack("<BHB", payload[1:])))
+                    elif mid == 21209 and first_turn is None and payload[:2] == bytes((1, 5)):
+                        receiver = payload[3]
+                        count, visible = struct.unpack_from("<HH", payload, 11)
+                        self.assertEqual(visible, count if receiver == seat else 0)
+                        draws[receiver] = draws.get(receiver, 0) + count
+                    elif mid == 21213 and first_turn is None:
+                        first_turn = payload[0]
+                    elif mid == 21228:
+                        self.assertEqual(payload[4], capacity)
+                        self.assertEqual(len(payload), 5 + capacity * 19)
+                        break
+                self.assertEqual(first_turn, 0)
+                self.assertEqual(list(generals[0]), [0])
+                self.assertEqual(len(generals[1]), capacity - 1)
+                self.assertEqual((generals[0] | generals[1])[seat], picked)
+                self.assertTrue(all(draws[i] >= 4 for i in range(capacity)))
+                owner.get(21205)
 

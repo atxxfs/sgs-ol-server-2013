@@ -46,6 +46,8 @@ def use(g, p, a):
         else a.targets[:1] or (p,)
     )
     revealed = g.take_many(len(targets)) if n == "amazing_grace" else []
+    if revealed:
+        g.notify("show_cards", p, cards=revealed, skill=n)
     try:
         for q in targets:
             if not q.alive or not targetable(p, q, a):
@@ -102,7 +104,8 @@ def use(g, p, a):
                 elif "weapon" in q.equip:
                     g.move(q, q.equip["weapon"], p.hand)
             elif n == "fire_attack" and q.hand:
-                shown = g.choose(q, "show", q.hand)
+                shown = g.choose(q, "show", q.hand, target=q)
+                g.notify("shown", q, card=shown, skill=n)
                 c = g.choose(
                     p,
                     "fire_attack_cost",
@@ -138,6 +141,7 @@ def judgments(g, p):
         g.table.append(c)
         try:
             a = Action(n, (c,), (p,))
+            g.notify("delayed_trick", p, action=a)
             if n == "lightning":
                 hit = lambda x: p.suit(x) == "spade" and 2 <= x.rank <= 9
                 if not cancelled(g, None, p, a) and hit(

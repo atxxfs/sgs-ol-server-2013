@@ -49,6 +49,11 @@ class Game:
         self.history = []
         self.intent = {}
         self.dying = set()
+        self.observer = None
+
+    def notify(self, event, p, **data):
+        if self.observer:
+            self.observer(event, p, data)
 
     def join(self, nickname, controller=None):
         if self.state != "lobby" or len(self.players) >= self.capacity:
@@ -87,7 +92,10 @@ class Game:
         return result
 
     def invoke(self, p, skill, **context):
-        return self.choose(p, skill, (True,), True, **context) is True
+        invoked = self.choose(p, skill, (True,), True, **context) is True
+        if invoked:
+            self.notify("invoked", p, skill=skill, **context)
+        return invoked
 
     def target(self, p, skill, options, *, friendly=False, optional=True):
         return self.choose(p, skill, options, optional, friendly=friendly)
@@ -161,6 +169,7 @@ class Game:
             self.set_general(p, choice, True)
             if p.kingdom == "god" and not self.hulao:
                 p.kingdom = self.choose(p, "kingdom", ("wei", "shu", "wu", "qun"))
+            self.notify("selected", p)
         self.state = "playing"
         self.rng.shuffle(self.pile)
         for seat, p in enumerate(self.players):
@@ -168,6 +177,7 @@ class Game:
             self.emit("initial", p)
 
     def emit(self, event, p, **data):
+        self.notify(event, p, **data)
         for module in PACKAGES:
             handler = getattr(module, "event", None)
             if handler:
@@ -238,7 +248,7 @@ class Game:
         )
         opts += list(q.equip.values()) if equip else []
         opts += list(q.delayed.values()) if delayed else []
-        card = self.choose(p, "choose_card", opts)
+        card = self.choose(p, "choose_card", opts, target=q)
         if card == "hand":
             card = self.rng.choice(q.hand)
         if card is not None:
@@ -285,6 +295,7 @@ class Game:
     def judge(self, p, reason, good):
         c = self.take()
         self.table.append(c)
+        self.notify("judge_card", p, card=c, reason=reason)
         for q in self.order():
             for skill in ("guicai", "guidao"):
                 if not q.has(skill):
@@ -305,7 +316,7 @@ class Game:
             p.hand.append(c)
         else:
             self.discard.append(c)
-        self.emit("judged", p, card=c, reason=reason)
+        self.emit("judged", p, card=c, reason=reason, success=bool(good(c)))
         return c
 
     def heal(self, p, n=1, source=None):
@@ -346,6 +357,7 @@ class Game:
         nearby = bool(source and source.alive and self.distance(source, p) <= 1)
         self.emit("damage_done", p, source=source, amount=n)
         p.hp -= n
+        self.notify("hp", p, source=source, nature=nature, chain=chain, action=action)
         self.history.append(
             ("damage", source.nickname if source else None, p.nickname, n, nature)
         )
@@ -373,6 +385,7 @@ class Game:
 
     def lose_hp(self, p, n=1):
         p.hp -= n
+        self.notify("hp", p, nature="loss")
         self.check_hp(p, None)
 
     def check_hp(self, p, source):
@@ -419,6 +432,7 @@ class Game:
         if not p.alive:
             return
         p.alive = False
+        self.notify("killed", p, source=source)
         self.history.append(("death", p.nickname, p.role))
         if p is self.lord:
             self.end(
@@ -487,8 +501,9 @@ class Game:
                             if a:
                                 return a
         opts = responses(self, p, names)
-        a = self.choose(p, reason, opts, True, target=target)
+        a = self.choose(p, reason, opts, True, target=target, names=names)
         if a:
+            self.notify("response_choice", p, action=a)
             if not self.pay(p, a):
                 return None
             self.finish_cards(a.cards)
@@ -523,16 +538,18 @@ class Game:
         return True
 
     def pindian(self, p, q):
-        a = self.choose(p, "pindian", p.hand)
-        b = self.choose(q, "pindian", q.hand)
+        a = self.choose(p, "pindian", p.hand, target=q)
+        b = self.choose(q, "pindian", q.hand, target=p)
         if not a or not b:
             return False
         self.move(p, a, self.table)
         self.move(q, b, self.table)
+        self.notify("pindian_result", p, target=q, cards=(a, b))
         self.finish_cards((a, b))
         return a.rank > b.rank
 
     def play_action(self, p, a):
+        self.notify("action", p, action=a)
         self.history.append(
             ("use", p.nickname, a.name, tuple(q.nickname for q in a.targets))
         )
