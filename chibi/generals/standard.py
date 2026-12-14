@@ -32,7 +32,6 @@ GENERALS = [
 from .common import active, choose_many, peek
 from itertools import permutations
 from ..cards import SLASH, DELAYED, category
-from ..model import Action
 
 
 def actions(g, p):
@@ -94,11 +93,6 @@ def activate(g, p, s, ts):
         g.move(p, c, q.hand)
         if suit != q.suit(c):
             g.damage(p, q)
-    elif s == "lijian":
-        from ..cards.tricks import duel
-
-        g.drop(p, 1)
-        duel(g, ts[0], ts[1], Action("duel", skill=s))
     else:
         return False
     return True

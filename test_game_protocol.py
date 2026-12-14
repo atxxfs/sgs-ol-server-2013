@@ -7,7 +7,7 @@ from chibi.cards import tricks
 from chibi.actions import legal_actions
 from chibi.engine import Game
 from chibi.generals import GENERALS
-from chibi.match import DISCARD, HAND, JUDGE, Match
+from chibi.match import DISCARD, HAND, JUDGE, REMOVED, STACK, Match
 from chibi.model import Action
 from chibi.wire_ids import GENERAL, PHYSICAL, SPELL
 
@@ -142,6 +142,142 @@ class MatchInteractionTest(unittest.TestCase):
                 self.assertEqual(result.cards, (card,))
                 self.assertIn(card, self.g.discard)
                 self.assertIn((21210, self.use_packet(0, card, 1)), self.client.packets)
+
+    def test_collateral_victim_responds_to_weapon_holder(self):
+        self.g.nullification_window = self.m.nullification_window
+        self.give(self.q, "fire_slash")
+        jink = self.give(self.p, "jink")
+        def answer(mid, data):
+            if mid == 21215 and data[4] == 0:
+                self.assertEqual(struct.unpack("<IBBBHHI", data)[1:], (0, 1, 1, SPELL["slash"], 7, 0))
+                self.m.submit(0, 21210, self.use_packet(0, jink, 1))
+        self.client.on_send = answer
+        hp = self.p.hp
+        self.g.play_action(self.t, Action("collateral", (self.give(self.t, "collateral"),), (self.q, self.p)))
+        self.assertIn(jink, self.g.discard)
+        self.assertEqual(hp, self.p.hp)
+
+    def test_guhuo_declaration_questions_and_reveal(self):
+        other = TableClient()
+        self.m.clients[1] = other
+        self.m.viewers = tuple(self.m.clients.items())
+        for owner, challenger, challenge in ((self.q, self.p, True), (self.p, self.q, False)):
+            seat, who = self.m.seats[owner], self.m.seats[challenger]
+            self.g.set_general(owner, "yuji", full=True)
+            cost = self.give(owner, "peach")
+            req = wire.spell_packet(seat, SPELL["guhuo"], GENERAL["yuji"], [wire.card_id(cost)], [who],
+                                    (SPELL["fire_slash"], 6))
+            def answer(mid, data):
+                if mid == 21214:
+                    self.m.submit(seat, 21212, req)
+                if mid == 21215 and data[4] == who:
+                    _, _, target, source, spell, kind, _ = struct.unpack("<IBBBHHI", data)
+                    if kind == 16:
+                        self.assertEqual((target, source, spell), (who, seat, SPELL["guhuo"]))
+                        self.m.submit(who, 21220, wire.option_packet(who, 2, spell, [int(challenge)]))
+                    else:
+                        self.m.submit(who, 21219, struct.pack("<BH", who, 2))
+            observer = self.m.clients[who]
+            self.m.clients[seat].on_send = None
+            observer.on_send = answer
+            observer.packets.clear()
+            if challenge:
+                self.m.trust.add(seat)
+                def ai(g, p, prompt, opts, optional, ctx):
+                    if prompt == "play":
+                        return next(a for a in opts if a.skill == "guhuo" and a.name == "fire_slash"
+                                    and a.cards == (cost,) and a.targets == (challenger,))
+                self.m.ai = ai
+            else:
+                self.m.trust.clear()
+                self.m.clients[seat].on_send = lambda mid, data: self.m.submit(seat, 21212, req) if mid == 21214 else None
+            action = self.g.choose(owner, "play", legal_actions(self.g, owner), True)
+            self.assertEqual((action.name, action.skill), ("fire_slash", "guhuo"))
+            self.m.ai = lambda g, p, prompt, opts, optional, ctx: None
+            self.g.play_action(owner, action)
+            packets = observer.packets
+            declared = next(wire.decode(mid, body) for mid, body in packets if mid == 21212)
+            self.assertEqual((declared.cards, declared.params), ((), (SPELL["slash"], 6)))
+            moves = [wire.MOVE.unpack_from(body) for mid, body in packets if mid == 21209]
+            self.assertTrue(any(m[:2] == (HAND, STACK) and m[7:] == (SPELL["guhuo"], 1, 0) for m in moves))
+            self.assertEqual(any(m[:2] == (STACK, STACK) for m in moves), challenge)
+            mark = (21220, wire.option_packet(who, 2, SPELL["guhuo"], [int(challenge)]))
+            result = (21220, wire.option_packet(seat, 4, SPELL["guhuo"],
+                      [int(not challenge), wire.card_id(cost) if challenge else 0, SPELL["slash"], 6]))
+            self.assertLess(packets.index(mark), packets.index(result))
+            owner.skills.clear()
+
+    def test_peach_removes_duplicate_buqu_and_stops_rescue_at_zero(self):
+        self.g.set_general(self.p, "zhoutai", full=True)
+        self.p.hp = 1
+        peach = self.give(self.q, "peach")
+        pair = [c for c in self.g.pile if c.rank == 5][:2]
+        for c in pair:
+            self.g.pile.remove(c)
+        self.g.pile.extend(pair)
+        prompts = []
+        def answer(mid, data):
+            if mid == 21217 and data[4] == 0:
+                if struct.unpack("<IBBBHH", data)[-1] == SPELL["buqu"]:
+                    self.m.submit(0, 21212, wire.spell_packet(0, SPELL["buqu"], GENERAL["zhoutai"]))
+                else:
+                    self.m.submit(0, 21219, struct.pack("<BH", 0, 2))
+            if mid == 21215 and data[4] == 0:
+                prompts.append(struct.unpack("<IBBBHHI", data)[-2])
+                body = wire.MOVE.pack(REMOVED, DISCARD, 0, 0, 0, 0, 0, 0, 1, 1)
+                self.m.submit(0, 21209, body + wire.words([wire.card_id(pair[0])]))
+        self.client.on_send = answer
+        self.m.ai = lambda g, p, prompt, opts, optional, ctx: next(iter(opts), None)
+        self.g.lose_hp(self.p, 2)
+        self.assertEqual(prompts, [15])
+        self.assertTrue(self.p.alive)
+        self.assertEqual(self.p.hp, 0)
+        self.assertEqual(self.p.piles["buqu"], [pair[1]])
+        self.assertIn(peach, self.g.discard)
+        moves = [wire.MOVE.unpack_from(b) for mid, b in self.client.packets if mid == 21209]
+        self.assertEqual([(m[0], m[1], m[6], m[9]) for m in moves if m[7] == SPELL["buqu"]],
+                         [(1, REMOVED, 0, 2), (REMOVED, DISCARD, 0, 1)])
+
+    def test_leiji_selection_announced_before_judgment(self):
+        self.g.set_general(self.p, "zhangjiao", full=True)
+        self.p.skills.discard("guidao")
+        used = wire.spell_packet(0, SPELL["leiji"], GENERAL["zhangjiao"], targets=[2])
+        def answer(mid, data):
+            if mid == 21217:
+                self.assertEqual(struct.unpack("<IBBBHH", data)[1:], (0, 255, 0, SPELL["jink"], SPELL["leiji"]))
+                self.m.submit(0, 21212, used)
+        self.client.on_send = answer
+        self.g.emit("responded", self.p, action=Action("jink"))
+        mark = self.client.packets.index((21212, used))
+        self.assertEqual(wire.decode(*self.client.packets[mark + 1]).seat, 2)
+        self.assertEqual(self.client.packets[mark + 1][0], 21220)
+
+    def test_initial_huashen_opens_for_zuoci_and_accepts_skill(self):
+        from chibi.generals.mountain import transform
+        self.g.set_general(self.p, "zuoci", full=True)
+        self.p.forms = ["daqiao"]
+        def answer(mid, data):
+            if mid == 21215:
+                self.assertEqual(struct.unpack("<IBBBHHI", data)[1:], (0, 0, 0, SPELL["huashen"], 24, 0))
+                self.m.submit(0, 21220, wire.option_packet(0, 0, SPELL["huashen"],
+                              [GENERAL["daqiao"], SPELL["liuli"], wire.COUNTRY["wu"]]))
+        self.client.on_send = answer
+        transform(self.g, self.p, required=True)
+        self.assertEqual(self.p.borrowed, "liuli")
+        self.assertEqual(self.p.kingdom, "wu")
+
+    def test_lijian_discards_selected_cost_with_activation(self):
+        self.g.set_general(self.p, "diaochan", full=True)
+        self.g.select_skill_cost = self.m.select_skill_cost
+        self.give(self.p, "slash")
+        cost = self.give(self.p, "peach")
+        used = wire.spell_packet(0, SPELL["lijian"], GENERAL["diaochan"], [wire.card_id(cost)], [1, 2])
+        self.client.on_send = lambda mid, data: self.m.submit(0, 21212, used) if mid == 21214 else None
+        action = self.g.choose(self.p, "play", legal_actions(self.g, self.p), True)
+        self.g.play_action(self.p, action)
+        mid, body = self.client.packets[self.client.packets.index((21212, used)) + 1]
+        self.assertEqual((mid, *wire.MOVE.unpack_from(body)[:2]), (21209, HAND, DISCARD))
+        self.assertEqual(wire.decode(mid, body).cards, (wire.card_id(cost),))
 
     def test_counters_share_timers_and_only_one_wins_each_window(self):
         other = TableClient()

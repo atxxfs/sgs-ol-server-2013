@@ -182,6 +182,8 @@ class SmartAI:
             return max(enemies, key=lambda group: sum(self.enemy(g, p, q) for q in group), default=None)
         if prompt in ("axe", "ganglie_discard"):
             return min(opts, key=lambda pair: sum(map(keep, pair)))
+        if prompt == "buqu_remove":
+            return max(opts, key=lambda group: len({c.rank for c in p.piles["buqu"] if c not in group}))
         first = opts[0]
         target = ctx.get("target")
         enemy = self.enemy(g, p, target) if target else 0

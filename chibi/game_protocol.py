@@ -170,6 +170,10 @@ def prompt_packet(seconds, seat, prompt, opts, context, source, cause):
     if prompt == "tuxi":
         return 21217, struct.pack("<IBBBHH", seconds, seat, NO_SEAT, seat, 0, SPELL["tuxi"])
     names = context.get("names", ())
+    if prompt == "leiji":
+        return 21217, struct.pack("<IBBBHH", seconds, seat, NO_SEAT, seat, SPELL["jink"], SPELL["leiji"])
+    if prompt == "huashen":
+        source = seat
     if prompt in ("guicai", "guidao", "axe", "blade", "liuli"):
         return 21217, struct.pack("<IBBBHH", seconds, seat, target, source,
                                   SPELL.get(context.get("judge_reason"), cause), SPELL[prompt])
@@ -226,6 +230,12 @@ def match_reply(mid, reply, prompt, p, opts, optional, seats, cause, response_ta
         if mid != 21209 or reply.from_seat != seats[p] or len(reply.cards) != 2:
             return INVALID
         return next((pair for pair in opts if set(map(card_id, pair)) == set(reply.cards)), INVALID)
+    if prompt == "buqu_remove":
+        if mid != 21209 or reply.from_seat != seats[p]:
+            return INVALID
+        return next((group for group in opts if sorted(map(card_id, group)) == sorted(reply.cards)), INVALID)
+    if prompt == "leiji" and (mid != 21212 or reply.spell != SPELL["leiji"] or reply.cards):
+        return INVALID
     if prompt == "liuli" and (mid != 21212 or reply.spell != SPELL["liuli"]):
         return INVALID
     if prompt in ("guicai", "guidao", "axe"):

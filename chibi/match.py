@@ -13,7 +13,7 @@ from .engine import PHASES
 from .model import Action, Card
 from .wire_ids import GENERAL, SPELL
 
-PILE, DISCARD, STACK, REMOVED, HAND, EQUIP, JUDGE, SPECIAL, SHUFFLE = range(1, 10)
+PILE, DISCARD, STACK, REMOVED, HAND, EQUIP, JUDGE, SPECIAL, SHUFFLE, TEMP = range(1, 11)
 NONE = wire.NO_SEAT
 POSITION = 65282
 
@@ -42,6 +42,7 @@ class Match:
         self.revealed = False
         self.skills = {}
         self.displayed = {}
+        self.guhuo_cards = {}
         self.selections = {}
         self.followups = {}
         self.viewers = tuple(self.clients.items())
@@ -280,6 +281,10 @@ class Match:
                 self.cost = None
                 return None
         source = self.seats.get(context.get("source"), self.source)
+        if prompt == "question":
+            targets = context["claim_targets"]
+            context["target_seat"] = self.seats[targets[0]] if targets else NONE
+            context["skill"] = "guhuo"
         packet = wire.prompt_packet(self.seconds, seat, prompt, opts, context, source, cause)
         names = context.get("names", ())
         inbox = queue.Queue(maxsize=16)
@@ -396,7 +401,7 @@ class Match:
                 self.pending.pop(seat, None)
         if self.closed.is_set():
             raise MatchClosed()
-        if self.manual(seat) and optional and (names or prompt in ("play", "guicai", "guidao", "axe", "fan", "ganglie_discard", "liuli")):
+        if self.manual(seat) and optional and (names or prompt in ("play", "guicai", "guidao", "axe", "fan", "ganglie_discard", "liuli", "leiji", "question")):
             return None
         if not self.manual(seat):
             if prompt != "jizhi":
@@ -487,6 +492,8 @@ class Match:
             self.stats[seat, -2] = p.hp
             self.send(21216, struct.pack("<BbBHI", seat, p.hp, self.seats.get(data.get("source"), NONE),
                                          self.cause, mark | (8 if data.get("chain") else 0)))
+        elif event == "slash_target":
+            self.source, self.cause = seat, SPELL[data["action"].name]
         elif event in ("placed_delayed", "delayed_trick"):
             # Placement carries the converting skill; judgment carries the trick itself.
             self.source, self.cause = seat, wire.action_spell(data["action"])
@@ -517,6 +524,22 @@ class Match:
                                          GENERAL[data["form"]], SPELL[data["skill"]]))
             for state, value in ((13, wire.COUNTRY[p.kingdom]), (14, 2 if p.female else 1)):
                 self.send(21252, struct.pack("<B?HBi", seat, False, state, 1, value))
+        elif event in ("buqu_added", "buqu_removed") and data["cards"]:
+            group = data["cards"]
+            before = self.positions[group[0]]
+            after = (REMOVED, seat) if event == "buqu_added" else (DISCARD, NONE)
+            self.move(before, after, group, source=seat, cause=SPELL["buqu"])
+            for card in group:
+                self.positions[card] = after
+        elif event == "question_answer":
+            self.send(21220, wire.option_packet(seat, 2, SPELL["guhuo"], [int(data["questioned"])]))
+        elif event == "guhuo_result":
+            a = data["action"]
+            card = a.cards[0]
+            if data["reveal"]:
+                self.move((STACK, NONE), (STACK, NONE), [card], source=seat, cause=SPELL["guhuo"])
+            self.send(21220, wire.option_packet(seat, 4, SPELL["guhuo"], [
+                int(data["success"]), wire.card_id(card) if data["reveal"] else 0, *wire.claim(a)]))
         elif event == "invoked":
             skill = wire.spell_id(data["skill"])
             if skill:
@@ -560,6 +583,9 @@ class Match:
             if a.skill or a.name.startswith("@") or not ids:
                 paid = self.cost[2] if self.cost and self.cost[:2] == (p, a.name[1:]) else ids
                 params = wire.claim(a) if a.skill == "guhuo" else (0, 0)
+                if a.skill == "guhuo":
+                    self.guhuo_cards[a.cards[0]] = seat
+                    paid = ()
                 equip = next((c for c in p.equip.values() if c.name == a.skill), None)
                 self.send(21212, wire.spell_packet(seat, spell, wire.card_id(equip) if equip else GENERAL[p.general],
                                                    paid, targets, params, owner=NONE if equip else seat))
@@ -573,17 +599,30 @@ class Match:
         self.send(21212, wire.spell_packet(seat, wire.spell_id(skill), wire.card_id(equip) if equip else GENERAL[p.general],
                                            tuple(map(wire.card_id, cards)), targets, owner=NONE if equip else seat))
 
-    def move(self, before, after, cards):
+    def move(self, before, after, cards, *, source=None, cause=None):
         src, owner = before
         dst, receiver = after
+        source = self.source if source is None else source
+        cause = self.cause if cause is None else cause
         public = src in (DISCARD, STACK, EQUIP, JUDGE) or dst in (DISCARD, STACK, EQUIP, JUDGE)
-        public |= SPECIAL in (src, dst) and self.cause == SPELL["amazing_grace"]
+        public |= (SPECIAL in (src, dst) and cause == SPELL["amazing_grace"]) or cause == SPELL["buqu"]
         ids = wire.words(list(map(wire.card_id, cards)))
         for seat, client in self.viewers:
             show = public or seat in (owner, receiver)
             header = wire.MOVE.pack(src, dst, owner, receiver, POSITION, POSITION,
-                                    self.source, self.cause, len(cards), len(cards) if show else 0)
+                                    source, cause, len(cards), len(cards) if show else 0)
             client.send(21209, header + (ids if show else b""))
+
+    def place_guhuo(self, owner, card):
+        # The owner's hand needs the real ID removed. An empty stack move draws the back.
+        for seat, client in self.viewers:
+            src = HAND
+            if seat == owner:
+                client.send(21209, wire.MOVE.pack(HAND, TEMP, owner, owner, POSITION, POSITION,
+                                                  owner, SPELL["guhuo"], 1, 1) + wire.words([wire.card_id(card)]))
+                src = TEMP
+            client.send(21209, wire.MOVE.pack(src, STACK, owner, NONE, POSITION, POSITION,
+                                              owner, SPELL["guhuo"], 1, 0))
 
     def sync(self):
         if not self.revealed:
@@ -596,7 +635,10 @@ class Match:
             for c in cards:
                 before = self.positions[c]
                 if before != dest:
-                    groups[before, dest].append(c)
+                    if zone == STACK and c in self.guhuo_cards:
+                        self.place_guhuo(self.guhuo_cards.pop(c), c)
+                    else:
+                        groups[before, dest].append(c)
                     self.positions[c] = dest
 
         locate(game.pile, PILE, NONE)

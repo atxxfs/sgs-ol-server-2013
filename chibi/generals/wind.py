@@ -1,4 +1,5 @@
 """General definitions from wind.cpp."""
+from itertools import combinations
 
 GENERALS = [
     ("xiahouyuan", "wei", 4, False, False, False, "shensu"),
@@ -62,8 +63,10 @@ def event(g, e, p, d):
         g.heal(p, d["amount"])
     if e == "responded" and d["action"].name == "jink" and p.has("leiji"):
         q = g.target(p, "leiji", g.living)
-        if q and q.suit(g.judge(q, "leiji", lambda c: q.suit(c) != "spade", harmful=True)) == "spade":
-            g.damage(p, q, 2, "thunder")
+        if q:
+            g.notify("invoked", p, skill="leiji", target=q)
+            if q.suit(g.judge(q, "leiji", lambda c: q.suit(c) != "spade", harmful=True)) == "spade":
+                g.damage(p, q, 2, "thunder")
     if e == "before_damage" and p.has("tianxiang"):
         cost = [c for c in p.hand if p.suit(c) == "heart"]
         c = g.choose(p, "tianxiang", cost, True)
@@ -78,11 +81,18 @@ def event(g, e, p, d):
                 g.draw(q, q.lost)
     if e == "dying" and p.has("buqu") and g.invoke(p, "buqu"):
         pile = p.piles["buqu"]
-        while len(pile) < 1 - p.hp:
-            pile.append(g.take())
+        added = g.take_many(max(0, 1 - p.hp - len(pile)))
+        pile.extend(added)
+        g.notify("buqu_added", p, cards=added)
         p.turn["survive"] = len({c.rank for c in pile}) == len(pile)
     if e == "healed" and p.has("buqu"):
         pile = p.piles["buqu"]
-        while len(pile) > max(0, 1 - p.hp):
-            c = g.choose(p, "buqu_remove", pile)
-            g.move(p, c, g.discard)
+        count = len(pile) - max(0, 1 - p.hp)
+        if count > 0:
+            removed = g.choose(p, "buqu_remove", combinations(pile, count), source=p)
+            for c in removed:
+                pile.remove(c)
+            g.discard.extend(removed)
+            g.notify("buqu_removed", p, cards=removed)
+            if p in g.dying and p.hp <= 0 and len({c.rank for c in pile}) == len(pile):
+                p.turn["survive"] = True

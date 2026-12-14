@@ -94,7 +94,7 @@ def transform(g, p, required=False):
     from . import GENERALS, LORD_SKILLS
 
     forbidden = LORD_SKILLS | set(
-        "huashen xinsheng niepan buqu luanwu zaoxian hunzi zhiji greatyeyan mediumyeyan smallyeyan".split()
+        "huashen xinsheng niepan weidi luanwu zaoxian hunzi zhiji greatyeyan mediumyeyan smallyeyan".split()
     )
     opts = [
         (n, s) for n in p.forms for s in GENERALS[n][-1].split() if s not in forbidden

@@ -459,6 +459,8 @@ class Game:
                         1 + int(p.has("jiuyuan") and q is not p and q.kingdom == "wu"),
                         q,
                     )
+                    if p.turn.pop("survive", False):
+                        return
             if p.hp <= 0:
                 self.kill(p, source)
         finally:
@@ -543,7 +545,7 @@ class Game:
     def resolve_response(self, p, a, target=None):
         if a:
             self.notify("response_choice", p, action=a, target=target)
-            if not self.pay(p, a):
+            if not self.pay(p, a, target):
                 return None
             self.finish_cards(a.cards)
             self.emit("responded", p, action=a)
@@ -551,25 +553,32 @@ class Game:
                 p.used["attacked"] += 1
         return a
 
-    def pay(self, p, action):
+    def pay(self, p, action, response_target=None):
         for c in action.cards:
             self.move(p, c, self.table)
         if action.skill == "guhuo":
-            questioned = [
-                q
-                for q in self.others(p)
-                if q.hp > 0 and self.invoke(q, "question", target=p, claim=action.name)
-            ]
+            questioned = []
+            targets = action.targets or ((response_target,) if response_target else ())
+            for q in self.others(p):
+                if q.hp <= 0:
+                    continue
+                answer = self.choose(q, "question", (True,), True, target=p, source=p,
+                                     claim=action.name, claim_targets=targets)
+                self.notify("question_answer", q, questioned=bool(answer))
+                if answer:
+                    questioned.append(q)
             c = action.cards[0]
             real = c.name == action.name or (
                 action.name == "slash" and c.name in cards.SLASH
             )
+            success = not questioned or (real and c.suit == "heart")
+            self.notify("guhuo_result", p, action=action, reveal=bool(questioned), success=success)
             for q in questioned:
                 if real:
                     self.lose_hp(q)
                 else:
                     self.draw(q, 1)
-            if questioned and not (real and c.suit == "heart"):
+            if not success:
                 self.finish_cards(action.cards)
                 return False
         if action.skill == "jiushi":
@@ -591,10 +600,10 @@ class Game:
         if a.name == "slash" and not a.skill and p.wearing("fan") and a.cards and a.cards[0].name == "slash":
             if self.choose(p, "fan", (True,), True, attack=a, target=a.targets[0]):
                 a = Action("fire_slash", a.cards, a.targets, "fan")
-        if a.name in ("@zhiheng", "@jieyin", "@qingnang"):
+        if a.name in ("@zhiheng", "@jieyin", "@qingnang", "@lijian"):
             from .generals.common import choose_many
             skill = a.name[1:]
-            pool = p.cards if skill == "zhiheng" else p.hand
+            pool = p.cards if skill in ("zhiheng", "lijian") else p.hand
             minimum = 2 if skill == "jieyin" else 1
             cost = (self.select_skill_cost(p, skill, pool, minimum) if self.select_skill_cost else
                     choose_many(self, p, skill, pool, minimum, len(pool) if skill == "zhiheng" else minimum))
@@ -606,10 +615,12 @@ class Game:
         if a.name.startswith("@"):
             skill = a.name[1:]
             p.used[skill] += 1
-            if skill in ("zhiheng", "jieyin", "qingnang"):
+            if skill in ("zhiheng", "jieyin", "qingnang", "lijian"):
                 self.discard_batch(p, a.cards)
                 if skill == "zhiheng":
                     self.draw(p, len(a.cards))
+                elif skill == "lijian":
+                    tricks.duel(self, *a.targets, Action("duel", skill=skill))
                 else:
                     self.heal(a.targets[0], 1, p)
                     if skill == "jieyin":

@@ -32,6 +32,7 @@ def slash(g, p, q, a, bonus=0):
 
     if not q.alive or not targetable(p, q, a):
         return
+    g.notify("slash_target", p, action=a)
     if q.has("liuli") and q.cards:
         redirects = [
             (cost, t)
