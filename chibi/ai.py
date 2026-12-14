@@ -203,6 +203,8 @@ class SmartAI:
             return max((c for c in opts if c is not None), key=keep, default=None)
         if prompt == "liuli":
             return max(opts, key=lambda pair: (self.enemy(g, p, pair[1]), -keep(pair[0])))
+        if prompt in ("tianxiang", "shensu"):
+            return max(opts, key=lambda choice: (self.enemy(g, p, choice[-1]), -sum(map(keep, choice[:-1]))))
         if prompt == "yiji_cards":
             if any(self.enemy(g, p, q) < 0 for q in g.others(p)):
                 return min(opts, key=lambda group: sum(map(keep, group)))

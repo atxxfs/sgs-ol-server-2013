@@ -347,6 +347,8 @@ class Game:
                     self.move(q, x, self.table)
                     c = x
                     self.notify("judge_card", p, card=c, reason=reason)
+        if c.suit == "spade" and p.suit(c) == "heart":
+            self.notify("invoked", p, skill="hongyan")
         self.table.remove(c)
         if p.has("tiandu") and self.invoke(p, "tiandu"):
             p.hand.append(c)
@@ -554,6 +556,8 @@ class Game:
         return a
 
     def pay(self, p, action, response_target=None):
+        if any(c.suit == "spade" and p.suit(c) == "heart" for c in action.cards):
+            self.notify("invoked", p, skill="hongyan")
         for c in action.cards:
             self.move(p, c, self.table)
         if action.skill == "guhuo":

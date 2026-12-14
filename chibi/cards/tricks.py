@@ -60,11 +60,10 @@ def use(g, p, a):
         for q in targets:
             if not q.alive or not targetable(p, q, a):
                 continue
-            if (
-                q is not p
-                and (q.has("wuyan") or p.has("wuyan"))
-                or q.turn.get("zhichi")
-            ):
+            if q is not p and (q.has("wuyan") or p.has("wuyan")):
+                g.notify("invoked", p if p.has("wuyan") else q, skill="wuyan")
+                continue
+            if q.turn.get("zhichi"):
                 continue
             if n in ("savage_assault", "archery_attack") and q.wearing("vine"):
                 continue

@@ -234,6 +234,7 @@ SPELL = {
     "tiaoxin": 125,
     "tieji": 38,
     "tuntian": 123,
+    "jixi": 139,
     "tuxi": 44,
     "vine": 88,
     "wansha": 117,

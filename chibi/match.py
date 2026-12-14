@@ -401,7 +401,7 @@ class Match:
                 self.pending.pop(seat, None)
         if self.closed.is_set():
             raise MatchClosed()
-        if self.manual(seat) and optional and (names or prompt in ("play", "guicai", "guidao", "axe", "fan", "ganglie_discard", "liuli", "leiji", "question")):
+        if self.manual(seat) and optional and (names or prompt in ("play", "guicai", "guidao", "axe", "fan", "ganglie_discard", "liuli", "leiji", "question", "beige", "shensu", "tianxiang")):
             return None
         if not self.manual(seat):
             if prompt != "jizhi":
@@ -531,6 +531,8 @@ class Match:
             self.move(before, after, group, source=seat, cause=SPELL["buqu"])
             for card in group:
                 self.positions[card] = after
+        elif event == "skill_spent":
+            self.send(21252, struct.pack("<B?HBi", seat, True, SPELL[data["skill"]], 1, 1))
         elif event == "question_answer":
             self.send(21220, wire.option_packet(seat, 2, SPELL["guhuo"], [int(data["questioned"])]))
         elif event == "guhuo_result":

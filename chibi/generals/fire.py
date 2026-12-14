@@ -73,6 +73,7 @@ def event(g, e, p, d):
         and g.invoke(p, "niepan")
     ):
         p.marks["nirvana"] = 1
+        g.notify("skill_spent", p, skill="niepan")
         g.clear(p, p.area)
         p.face_up = True
         p.chained = False

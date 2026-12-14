@@ -153,7 +153,9 @@ def event(g, e, p, d):
     if e == "phase":
         ph = d["phase"]
         if ph == "start":
-            wake(g, p, "zaoxian", len(p.piles["fields"]) >= 3, "jixi")
+            if wake(g, p, "zaoxian", len(p.piles["fields"]) >= 3, "jixi"):
+                g.notify("invoked", p, skill="zaoxian")
+                g.notify("skill_spent", p, skill="zaoxian")
             if wake(g, p, "ruoyu", all(q.hp >= p.hp for q in g.living), "jijiang", 1):
                 g.heal(p)
             if p.has("zhiji") and not p.marks["zhiji"] and not p.hand:
@@ -218,8 +220,9 @@ def event(g, e, p, d):
         if d["action"] and d["action"].name in SLASH:
             for q in g.order():
                 if q.has("beige"):
-                    c = g.choose(q, "beige", q.cards, True, target=p)
+                    c = g.choose(q, "beige", q.cards, True, target=p, source=d["source"])
                     if c:
+                        g.notify("invoked", q, skill="beige", target=p, cards=(c,))
                         g.move(q, c, g.discard, reason="discard")
                         source = d["source"]
                         suit = p.suit(g.judge(p, "beige", lambda c: True, source=source))

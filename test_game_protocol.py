@@ -266,6 +266,140 @@ class MatchInteractionTest(unittest.TestCase):
         self.assertEqual(self.p.borrowed, "liuli")
         self.assertEqual(self.p.kingdom, "wu")
 
+    def test_beige_human_cost_and_victim(self):
+        self.g.set_general(self.p, "caiwenji", full=True)
+        c = self.give(self.p, "peach")
+        def answer(mid, data):
+            if mid == 21217:
+                self.assertEqual(struct.unpack("<IBBBHH", data)[1:], (0, 1, 2, SPELL["slash"], SPELL["beige"]))
+                self.m.submit(0, 21212, wire.spell_packet(0, SPELL["beige"], GENERAL["caiwenji"],
+                                                        [wire.card_id(c)]))
+        self.client.on_send = answer
+        self.g.play_action(self.t, Action("slash", (self.give(self.t, "slash"),), (self.q,)))
+        self.assertIn(c, self.g.discard)
+        self.assertIn((21212, wire.spell_packet(0, SPELL["beige"], GENERAL["caiwenji"],
+                                                [wire.card_id(c)], [1])), self.client.packets)
+
+    def test_quhu_victim_comes_from_option_reply(self):
+        self.g.set_general(self.p, "xunyu", full=True)
+        self.g.set_general(self.t, "yuji", full=True)
+        victim = self.g.players[-1]
+        high = next(c for c in self.g.pile if c.rank == 13)
+        low = next(c for c in self.g.pile if c.rank == 1)
+        # Seat one can reach both Yu Ji and the selected victim.
+        weapon = self.give(self.q, "kylin_bow")
+        self.g.play_action(self.q, Action(weapon.name, (weapon,)))
+        for p, card in ((self.p, high), (self.q, low)):
+            self.g.pile.remove(card)
+            p.hand.append(card)
+        def answer(mid, data):
+            if mid == 21215 and data[4] == 0:
+                kind = struct.unpack("<IBBBHHI", data)[5]
+                values = [wire.card_id(high)] if kind == 20 else [4]
+                self.m.submit(0, 21220, wire.option_packet(0, 0, 0, values))
+        self.client.on_send = answer
+        before = victim.hp, self.t.hp
+        self.g.play_action(self.p, Action("@quhu", targets=(self.q,)))
+        self.assertEqual((victim.hp, self.t.hp), (before[0] - 1, before[1]))
+
+    def test_wuyan_shows_on_owner_in_both_directions(self):
+        self.g.set_general(self.q, "xushu", full=True)
+        for src, dst in ((self.q, self.t), (self.t, self.q)):
+            hp = dst.hp
+            self.client.packets.clear()
+            self.g.play_action(src, Action("duel", (self.give(src, "duel"),), (dst,)))
+            self.assertEqual(hp, dst.hp)
+            self.assertIn((21212, wire.spell_packet(1, SPELL["wuyan"], GENERAL["xushu"])), self.client.packets)
+
+    def test_tianxiang_one_prompt_for_spade_and_recipient(self):
+        self.g.set_general(self.p, "xiaoqiao", full=True)
+        c = next(c for c in self.g.pile if c.suit == "spade")
+        self.g.pile.remove(c)
+        self.p.hand.append(c)
+        used = wire.spell_packet(0, SPELL["tianxiang"], GENERAL["xiaoqiao"], [wire.card_id(c)], [2])
+        prompts = []
+        def answer(mid, data):
+            if mid == 21217:
+                prompts.append(struct.unpack("<IBBBHH", data)[-1])
+                self.m.submit(0, 21212, used)
+        self.client.on_send = answer
+        hp = self.p.hp, self.t.hp
+        self.g.damage(self.q, self.p)
+        self.assertEqual(prompts, [SPELL["tianxiang"]])
+        self.assertEqual((self.p.hp, self.t.hp), (hp[0], hp[1] - 1))
+        self.assertIn((21212, wire.spell_packet(0, SPELL["hongyan"], GENERAL["xiaoqiao"])), self.client.packets)
+        mid, data = self.client.packets[self.client.packets.index((21212, used)) + 1]
+        self.assertEqual((mid, *wire.MOVE.unpack_from(data)[:2]), (21209, HAND, DISCARD))
+
+    def test_limited_skills_publish_game_count_and_cannot_repeat(self):
+        self.g.set_general(self.q, "shenzhouyu", full=True)
+        self.g.play_action(self.q, Action("@smallyeyan", targets=(self.t,)))
+        self.assertFalse(any(a.name.endswith("yeyan") for a in legal_actions(self.g, self.q)))
+        self.g.set_general(self.t, "pangtong", full=True)
+        self.t.hp = 1
+        self.g.lose_hp(self.t)
+        self.assertEqual(self.t.hp, 3)
+        from chibi.generals import fire
+        self.t.hp = 0
+        fire.event(self.g, "dying", self.t, {})
+        self.assertEqual(self.t.hp, 0)
+        for seat, skill in ((1, "smallyeyan"), (2, "niepan")):
+            msg = struct.pack("<B?HBi", seat, True, SPELL[skill], 1, 1)
+            self.assertEqual(self.client.packets.count((21252, msg)), 1)
+
+    def test_chain_accepts_recast_self_and_reversed_pair(self):
+        self.g.set_general(self.p, "pangtong", full=True)
+        self.g.nullification_window = self.m.nullification_window
+        for convert in (False, True):
+            for targets in ((), (0,), (2, 1)):
+                c = next(c for c in self.g.pile if
+                         (c.suit == "club" and c.name != "iron_chain" if convert else c.name == "iron_chain"))
+                self.g.pile.remove(c)
+                self.p.hand.append(c)
+                packet = ((21212, wire.spell_packet(0, SPELL["lianhuan"], GENERAL["pangtong"],
+                                                    [wire.card_id(c)], targets)) if convert else
+                          (21210, self.use_packet(0, c, *targets)))
+                self.client.on_send = lambda mid, data: self.m.submit(0, *packet) if mid == 21214 else None
+                a = self.g.choose(self.p, "play", legal_actions(self.g, self.p), True)
+                self.assertEqual({self.m.seats[q] for q in a.targets}, set(targets))
+                before = [q.chained for q in self.g.players]
+                self.g.play_action(self.p, a)
+                self.assertEqual([q.chained for q in self.g.players],
+                                 [value ^ (seat in targets) for seat, value in enumerate(before)])
+
+    def test_shensu_both_phases(self):
+        self.g.set_general(self.p, "xiahouyuan", full=True)
+        for phase in ("judge", "play"):
+            self.p.phase = phase
+            ids = [wire.card_id(self.give(self.p, "spear"))] if phase == "play" else []
+            msg = wire.spell_packet(0, SPELL["shensu"], GENERAL["xiahouyuan"], ids, [1])
+            self.client.on_send = lambda mid, data: self.m.submit(0, 21212, msg) if mid == 21217 else None
+            hp = self.q.hp
+            self.assertTrue(self.g.emit("phase", self.p, phase=phase)["cancel"])
+            self.assertEqual(self.q.hp, hp - 1)
+            self.assertIn((21212, msg), self.client.packets)
+
+    def test_zaoxian_grants_jixi_and_accepts_field_card(self):
+        self.g.set_general(self.p, "dengai", full=True)
+        field = self.g.take_many(3)
+        self.p.piles["fields"].extend(field)
+        self.m.sync()
+        self.g.emit("phase", self.p, phase="start")
+        self.assertIn((21252, struct.pack("<B?HBi", 0, False, 1, 1, 139)), self.client.packets)
+        stolen = self.give(self.q, "slash")
+        self.g.nullification_window = self.m.nullification_window
+        use = wire.spell_packet(0, 139, GENERAL["dengai"], [wire.card_id(field[1])], [1])
+        def answer(mid, data):
+            if mid == 21214:
+                self.m.submit(0, 21212, use)
+            elif mid == 21215:
+                self.m.submit(0, 21209, wire.MOVE.pack(HAND, HAND, 1, 0, 0, 0, 0, 0, 1, 1) + wire.words([0]))
+        self.client.on_send = answer
+        a = self.g.choose(self.p, "play", legal_actions(self.g, self.p), True)
+        self.g.play_action(self.p, a)
+        self.assertIn(stolen, self.p.hand)
+        self.assertIn(field[1], self.g.discard)
+
     def test_lijian_discards_selected_cost_with_activation(self):
         self.g.set_general(self.p, "diaochan", full=True)
         self.g.select_skill_cost = self.m.select_skill_cost

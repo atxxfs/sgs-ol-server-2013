@@ -172,6 +172,9 @@ def prompt_packet(seconds, seat, prompt, opts, context, source, cause):
     names = context.get("names", ())
     if prompt == "leiji":
         return 21217, struct.pack("<IBBBHH", seconds, seat, NO_SEAT, seat, SPELL["jink"], SPELL["leiji"])
+    if prompt in ("beige", "tianxiang", "shensu"):
+        return 21217, struct.pack("<IBBBHH", seconds, seat, target if prompt == "beige" else NO_SEAT,
+                                  source, cause, SPELL[prompt])
     if prompt == "huashen":
         source = seat
     if prompt in ("guicai", "guidao", "axe", "blade", "liuli"):
@@ -236,6 +239,12 @@ def match_reply(mid, reply, prompt, p, opts, optional, seats, cause, response_ta
         return next((group for group in opts if sorted(map(card_id, group)) == sorted(reply.cards)), INVALID)
     if prompt == "leiji" and (mid != 21212 or reply.spell != SPELL["leiji"] or reply.cards):
         return INVALID
+    if prompt in ("beige", "tianxiang", "shensu") and (mid != 21212 or reply.spell != SPELL[prompt]):
+        return INVALID
+    if prompt == "quhu":
+        if mid == 21220 and reply.kind == reply.spell == 0:
+            return next((q for q in opts if reply.params == (seats[q],)), INVALID)
+        return INVALID
     if prompt == "liuli" and (mid != 21212 or reply.spell != SPELL["liuli"]):
         return INVALID
     if prompt in ("guicai", "guidao", "axe"):
@@ -288,6 +297,10 @@ def match_reply(mid, reply, prompt, p, opts, optional, seats, cause, response_ta
             if not opt.name.startswith("@") and sorted(map(card_id, opt.cards)) != sorted(reply.cards):
                 continue
             targets = tuple(seats[q] for q in opt.targets)
+            if opt.name == "iron_chain":
+                if len(targets) == len(reply.targets) and set(targets) == set(reply.targets):
+                    return opt
+                continue
             if prompt == "play" and opt.name == "lightning" and targets == (seats[p],) and not reply.targets:
                 return opt
             if not targets and len(reply.targets) == 1 and reply.targets[0] in response_targets:

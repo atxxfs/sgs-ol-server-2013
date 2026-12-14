@@ -72,6 +72,7 @@ def activate(g, p, s, ts):
             p.face_up = not p.face_up
     elif s in ("greatyeyan", "mediumyeyan", "smallyeyan"):
         p.marks["flame"] = 1
+        g.notify("skill_spent", p, skill=s)
         if s != "smallyeyan":
             for suit in ("heart", "diamond", "spade", "club"):
                 g.drop(p, 1, [c for c in p.hand if p.suit(c) == suit])

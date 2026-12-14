@@ -44,12 +44,15 @@ def event(g, e, p, d):
             ph == "judge" or ph == "play" and any(c.name in SLOTS for c in p.cards)
         ):
             targets = [q for q in g.others(p) if q.hand or not q.has("kongcheng")]
-            q = g.target(p, "shensu", targets)
-            if q:
+            costs = [()] if ph == "judge" else [(c,) for c in p.cards if c.name in SLOTS]
+            choice = g.choose(p, "shensu", (cost + (q,) for cost in costs for q in targets), True)
+            if choice:
+                *paid, q = choice
+                g.notify("invoked", p, skill="shensu", target=q, cards=paid)
                 if ph == "judge":
                     skip(p, "draw")
                 else:
-                    g.drop(p, 1, [c for c in p.cards if c.name in SLOTS])
+                    g.move(p, paid[0], g.discard, reason="discard")
                 slash(g, p, q, Action("slash", skill="shensu"))
                 d["cancel"] = True
         if ph == "finish" and p.has("jushou") and g.invoke(p, "jushou"):
@@ -69,9 +72,13 @@ def event(g, e, p, d):
                 g.damage(p, q, 2, "thunder")
     if e == "before_damage" and p.has("tianxiang"):
         cost = [c for c in p.hand if p.suit(c) == "heart"]
-        c = g.choose(p, "tianxiang", cost, True)
-        if c:
-            q = g.target(p, "tianxiang_target", g.others(p), optional=False)
+        choice = g.choose(p, "tianxiang", ((c, q) for c in cost for q in g.others(p)), True,
+                          source=d["source"])
+        if choice:
+            c, q = choice
+            if c.suit == "spade":
+                g.notify("invoked", p, skill="hongyan")
+            g.notify("invoked", p, skill="tianxiang", cards=(c,), target=q)
             g.move(p, c, g.discard, reason="discard")
             d["cancel"] = True
             g.damage(
