@@ -74,33 +74,47 @@ def responses(g, p, names):
     ]
 
 
-def targetable(p, q, a):
+def target_blocker(p, q, a):
+    """Name the blocking skill without publishing effects while enumerating actions."""
     n = a.name
     if q.has("kongcheng") and not q.hand and (n in SLASH or n == "duel"):
-        return False
+        return "kongcheng"
     if q.has("qianxun") and n in ("snatch", "indulgence"):
-        return False
-    return not (
+        return "qianxun"
+    if (
         q.has("weimu")
         and category(n) == "trick"
         and a.cards
         and all(not p.red(c) for c in a.cards)
-    )
+    ):
+        return "weimu"
 
 
-def legal_actions(g, p):
+def targetable(p, q, a):
+    return target_blocker(p, q, a) is None
+
+
+def legal_actions(g, p, *, requested=None, target=None):
+    """Also enumerate uses of Slash requested outside a normal play window."""
     others = g.others(p)
     from itertools import chain
 
+    if requested:
+        if requested == "luanwu":
+            distance = min((g.distance(p, q) for q in others), default=0)
+            required = {q for q in others if g.distance(p, q) == distance}
+        else:
+            required = {target}
     help_slash = (
         (Action("slash", skill="jijiang"),)
         if p.has("jijiang")
-        and not p.turn.get("jijiang_failed")
         and any(q.kingdom == "shu" for q in others)
         else ()
     )
     for a in chain(forms(g, p), help_slash):
         n = a.name
+        if requested and n not in SLASH:
+            continue
 
         def with_targets(group):
             return Action(n, a.cards, tuple(group), a.skill)
@@ -121,34 +135,37 @@ def legal_actions(g, p):
                 or p.wearing("crossbow")
                 and p.equip["weapon"] not in a.cards
             )
-            reach = g.reach(p) if p.equip.get("weapon") not in a.cards else 1
+            cost = a.cards[0] if len(a.cards) == 1 else None
+            reach = g.reach(p, without=cost)
             num = 1 + int(p.turn.get("tianyi", False))
             maximum = num
-            if (
-                p.has("shenji")
-                and "weapon" not in p.equip
-                or p.wearing("halberd")
-                and set(p.hand) == set(a.cards)
-            ):
+            halberd = p.wearing("halberd") and len(p.hand) == 1 and p.hand[0] == cost
+            if (p.has("shenji") and "weapon" not in p.equip) or halberd:
                 maximum += 2
+            if a.skill == "jijiang":
+                maximum = 1
+            exhausted = not requested and not unlimited and p.used["slash"] >= num
             legal = []
             for q in others:
+                if a.skill == "jijiang" and q in p.turn.get("jijiang_failed", ()):
+                    continue
                 special = p.turn.get("xianzhen") is q
-                if not targetable(p, q, a) or not (
-                    unlimited or special or p.used["slash"] < num
-                ):
+                if not targetable(p, q, a) or (exhausted and not (special or halberd)):
                     continue
                 if (
                     special
+                    or requested == "blade" and q is target
                     or p.turn.get("tianyi")
-                    or (p.has("wushen") and a.cards and p.suit(a.cards[0]) == "heart")
-                    or g.distance(p, q) + int(p.equip.get("offense") in a.cards)
-                    <= reach
+                    or (p.has("wushen") and cost and p.suit(cost) == "heart")
+                    or g.distance(p, q, without=cost) <= reach
                 ):
                     legal.append(q)
             for size in range(1, min(maximum, len(legal)) + 1):
                 for group in combinations(legal, size):
-                    yield with_targets(group)
+                    if requested and required.isdisjoint(group):
+                        continue
+                    if not exhausted or p.turn.get("xianzhen") in group:
+                        yield with_targets(group)
         elif n == "iron_chain":
             if a.skill != "guhuo":
                 yield a
@@ -160,6 +177,8 @@ def legal_actions(g, p):
             for q in others:
                 if "weapon" in q.equip and targetable(p, q, a):
                     for t in g.others(q):
+                        if t is p and p.has("kongcheng") and len(p.hand) == 1:
+                            continue
                         if targetable(q, t, Action("slash")) and g.distance(
                             q, t
                         ) <= g.reach(q):
@@ -192,11 +211,14 @@ def legal_actions(g, p):
                 if (
                     n in ("snatch", "supply_shortage")
                     and not p.has("qicai")
-                    and g.distance(p, q)
+                    and p.turn.get("xianzhen") is not q
+                    and g.distance(p, q, without=a.cards[0])
                     > 1 + int(n == "supply_shortage" and p.has("duanliang"))
                 ):
                     continue
                 yield with_targets([q])
+    if requested:
+        return
     for module in PACKAGES:
         if hasattr(module, "actions"):
             yield from module.actions(g, p)

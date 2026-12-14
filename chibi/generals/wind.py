@@ -29,10 +29,10 @@ def actions(g, p):
                 yield active("huangtian", q)
 
 
-def activate(g, p, s, ts):
+def activate(g, p, s, ts, cost=None):
     if s != "huangtian":
         return False
-    c = g.choose(p, s, [c for c in p.hand if c.name in ("jink", "lightning")])
+    c = cost[0] if cost else g.choose(p, s, [c for c in p.hand if c.name in ("jink", "lightning")])
     g.move(p, c, ts[0].hand)
     return True
 
@@ -61,15 +61,17 @@ def event(g, e, p, d):
     if (
         e == "dealt"
         and p.has("kuanggu")
+        and p.lost
         and d["nearby"]
     ):
-        g.heal(p, d["amount"])
+        g.notify("invoked", p, skill="kuanggu")
+        g.heal(p, d["amount"], p, skill="kuanggu")
     if e == "responded" and d["action"].name == "jink" and p.has("leiji"):
         q = g.target(p, "leiji", g.living)
         if q:
             g.notify("invoked", p, skill="leiji", target=q)
             if q.suit(g.judge(q, "leiji", lambda c: q.suit(c) != "spade", harmful=True)) == "spade":
-                g.damage(p, q, 2, "thunder")
+                g.damage(p, q, 2, "thunder", skill="leiji")
     if e == "before_damage" and p.has("tianxiang"):
         cost = [c for c in p.hand if p.suit(c) == "heart"]
         choice = g.choose(p, "tianxiang", ((c, q) for c in cost for q in g.others(p)), True,
@@ -82,7 +84,8 @@ def event(g, e, p, d):
             g.move(p, c, g.discard, reason="discard")
             d["cancel"] = True
             g.damage(
-                d["source"], q, d["amount"], d["nature"], d["action"], d["chain"], True
+                d["source"], q, d["amount"], d["nature"], d["action"], d["chain"], True,
+                skill=d.get("skill"),
             )
             if q.alive:
                 g.draw(q, q.lost)

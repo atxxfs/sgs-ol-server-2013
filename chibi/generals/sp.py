@@ -1,5 +1,7 @@
 """General definitions from sp-package.cpp."""
 
+from ..cards import SLASH
+
 GENERALS = [
     ("gongsunzan", "qun", 4, False, False, False, "yicong"),
     ("yuanshu", "qun", 4, False, False, False, "yongsi weidi"),
@@ -13,24 +15,35 @@ GENERALS = [
 
 
 def event(g, e, p, d):
+    if e == "initial":
+        if p.has("weidi") and p is not g.lord:
+            from . import LORD_SKILLS
+
+            if any(g.lord.has(skill) for skill in LORD_SKILLS):
+                g.notify("invoked", p, skill="weidi")
     if e == "draw_count":
         if p.has("shenwei"):
+            g.notify("invoked", p, skill="shenwei")
             d["amount"] += 2
         if p.has("yongsi"):
+            g.notify("invoked", p, skill="yongsi")
             d["amount"] += len({q.kingdom for q in g.living})
+    if (e == "used" and p.has("shenji") and "weapon" not in p.equip
+            and d["action"].name in SLASH and len(d["action"].targets) > 1):
+        g.notify("invoked", p, skill="shenji")
     if e == "phase":
         if d["phase"] == "start":
             if p.has("xiuluo"):
                 while p.delayed:
-                    opts = [
-                        (c, t)
-                        for c in p.hand
-                        for t in p.delayed.values()
-                        if p.suit(c) == p.suit(t)
-                    ]
-                    choice = g.choose(p, "xiuluo", opts, True)
-                    if not choice:
+                    suits = {p.suit(t) for t in p.delayed.values()}
+                    c = g.choose(p, "xiuluo", [x for x in p.hand if p.suit(x) in suits], True)
+                    if not c:
                         break
-                    g.clear(p, choice)
+                    g.notify("invoked", p, skill="xiuluo", cards=(c,))
+                    matches = [t for t in p.delayed.values() if p.suit(t) == p.suit(c)]
+                    t = matches[0] if len(matches) == 1 else g.choose(p, "xiuluo_judge", matches, suit=p.suit(c))
+                    for card in (c, t):
+                        g.move(p, card, g.discard, reason="discard", move_skill="xiuluo", move_source=p)
         if d["phase"] == "discard" and p.has("yongsi"):
-            g.drop(p, len({q.kingdom for q in g.living}))
+            g.notify("invoked", p, skill="yongsi")
+            g.drop(p, len({q.kingdom for q in g.living}), prompt="yongsi_discard", source=p)

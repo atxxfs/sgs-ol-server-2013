@@ -177,9 +177,11 @@ class SmartAI:
     def __call__(self, g, p, prompt, opts, optional, ctx):
         if not opts:
             return None
-        if prompt == "tuxi":
+        if prompt in ("tuxi", "qiaobian_take"):
             enemies = [group for group in opts if all(self.enemy(g, p, q) > 0 for q in group)]
             return max(enemies, key=lambda group: sum(self.enemy(g, p, q) for q in group), default=None)
+        if prompt == "fangquan_turn":
+            return min(opts, key=lambda choice: (self.enemy(g, p, choice[1]), keep(choice[0])))
         if prompt in ("axe", "ganglie_discard"):
             return min(opts, key=lambda pair: sum(map(keep, pair)))
         if prompt == "buqu_remove":
@@ -211,8 +213,8 @@ class SmartAI:
             return None
         if isinstance(first, Action):
             if (
-                prompt in ("assist", "nullification_bad")
-                and enemy > 0
+                prompt == "assist" and self.enemy(g, p, ctx.get("source") or target) > 0
+                or prompt == "nullification_bad" and enemy > 0
                 or prompt == "nullification_good"
                 and enemy <= 0
             ):

@@ -34,6 +34,13 @@ def category(name):
     return "equip" if name in SLOTS else "trick"
 
 
+def uses_instant_trick(action):
+    # Recasting Iron Chain is not a trick use. Nullification, including a
+    # converted one played in response, is.
+    return (category(action.name) == "trick" and action.name not in DELAYED
+            and (action.name != "iron_chain" or bool(action.targets)))
+
+
 def deck(hulao=False):
     cards = [
         Card(i, *row, pack)

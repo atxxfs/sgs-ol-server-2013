@@ -1,14 +1,37 @@
-"""Equipment installation, replacement, weapon recast and armor negation."""
+"""Equipment installation, conversion and armor effects."""
 
-from . import SLOTS, WEAPONS
+from . import SLOTS
+from ..model import Action
 
 
-def ignores_armor(p, q):
-    return p and (
-        p.wearing("qinggang_sword")
-        or p.turn.get("xianzhen") is q
-        or q in p.turn.get("wuqian", ())
-    )
+def armor_disabled(g, target):
+    # Wuqian disables the target's armor for the entire turn, even against
+    # another player's attack. Xianzhen and Qinggang only benefit the attacker.
+    return bool(g.current and target in g.current.turn.get("wuqian", ()))
+
+
+def ignores_armor(g, source, target, *, slash=False):
+    return armor_disabled(g, target) or bool(source and (
+        source.turn.get("xianzhen") is target
+        or target in source.turn.get("wuqian", ())
+        or slash and source.wearing("qinggang_sword")
+    ))
+
+
+def lost_armor(g, p, card, **movement):
+    if card.name == "silver_lion" and p.alive and not armor_disabled(g, p):
+        # TableGameArea checks HasSkill before playing the animation. Send
+        # the spell before Match.sync tells the client the armor has left.
+        g.notify("invoked", p, skill=card.name, equip=card, **movement)
+        g.heal(p, source=p, skill=card.name)
+
+
+def fan(g, p, action, target):
+    if (action.name == "slash" and not action.skill and p.wearing("fan")
+            and action.cards and action.cards[0].name == "slash"
+            and g.choose(p, "fan", (True,), True, attack=action, source=p, target=target)):
+        return Action("fire_slash", action.cards, action.targets, "fan")
+    return action
 
 
 def install(g, p, c):
@@ -19,8 +42,22 @@ def install(g, p, c):
     p.equip[slot] = c
 
 
-def use(g, p, a):
-    if g.hulao and a.name in WEAPONS and g.invoke(p, "weapon_recast", card=a.cards[0]):
-        g.draw(p, 1)
-    else:
-        install(g, p, a.cards[0])
+def exchange(g, source, left, right):
+    """Ganlu moves both sets before either player can react to losing cards."""
+    groups = [(left, right, tuple(left.equip.values())), (right, left, tuple(right.equip.values()))]
+    movement = dict(move_skill="ganlu", move_source=source)
+    for owner, _, group in groups:
+        owner.equip.clear()
+        g.table.extend(group)
+    for owner, _, group in groups:
+        for card in group:
+            lost_armor(g, owner, card, **movement)
+    # Flash must remove both old sets before it can fill the same slots.
+    g.notify("equipment_exchange", source, **movement)
+    for _, recipient, group in groups:
+        for card in group:
+            install(g, recipient, card)
+    for owner, recipient, group in groups:
+        for card in group:
+            g.emit("lost", owner, zone="equip", card=card, reason="transfer", dest=recipient.equip,
+                   batch=group, last_in_batch=card == group[-1], **movement)

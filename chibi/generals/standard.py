@@ -31,7 +31,7 @@ GENERALS = [
 
 from .common import active, choose_many, peek
 from itertools import permutations
-from ..cards import SLASH, DELAYED, category
+from ..cards import uses_instant_trick
 
 
 def actions(g, p):
@@ -48,13 +48,15 @@ def actions(g, p):
             continue
         if skill not in ("kurou", "rende") and p.used[skill]:
             continue
+        if skill == "rende" and g.hulao and p.used["given"] >= 2:
+            continue
         if skill == "kurou" or skill == "zhiheng" and p.cards:
             yield active(skill)
         if skill == "lijian" and p.cards:
             males = [q for q in g.others(p) if not q.female]
             for q in males:
                 for t in males:
-                    if t is not q and (t.hand or not t.has("kongcheng")):
+                    if t is not q and (q.hand or not q.has("kongcheng")):
                         yield active(skill, q, t)
         for q in g.order(p):
             if (
@@ -73,32 +75,49 @@ def actions(g, p):
                 yield active(skill, q)
 
 
-def activate(g, p, s, ts):
+def activate(g, p, s, ts, cost=None):
     q = ts[0] if ts else p
     if s == "rende":
-        gifts = choose_many(g, p, s, p.hand, 1, len(p.hand))
+        limit = 2 - p.used["given"] if g.hulao else len(p.hand)
+        gifts = cost if cost is not None else choose_many(g, p, s, p.hand, 1, limit)
         for c in gifts:
             g.move(p, c, q.hand)
         before = p.used["given"]
         p.used["given"] += len(gifts)
         if before < 2 <= p.used["given"]:
-            g.heal(p)
+            g.heal(p, source=p, skill=s)
     elif s == "kurou":
-        g.lose_hp(p)
+        g.lose_hp(p, skill=s, source=p)
         if p.alive:
             g.draw(p, 2)
     elif s == "fanjian":
-        suit = g.choose(q, s, ("spade", "club", "heart", "diamond"))
+        suit = g.choose(q, s, ("spade", "club", "heart", "diamond"), source=p)
+        g.notify("fanjian_suit", q, suit=suit)
         c = g.rng.choice(p.hand)
         g.move(p, c, q.hand)
+        g.notify("shown", q, card=c, skill=s)
+        if c.suit == "spade" and q.has("hongyan"):
+            g.notify("invoked", q, skill="hongyan")
         if suit != q.suit(c):
-            g.damage(p, q)
+            g.damage(p, q, skill=s)
     else:
         return False
     return True
 
 
 def event(g, e, p, d):
+    if e in ("initial", "transformed"):
+        # Passive distance/target restrictions apply continuously. Announce
+        # them on acquisition, never while calculating the legal moves.
+        skills = p.skills if e == "initial" else (d["skill"],)
+        for skill in ("mashu", "qianxun", "feiying", "yicong"):
+            if skill in skills:
+                g.notify("invoked", p, skill=skill)
+    if e == "used" and p.has("qicai"):
+        a = d["action"]
+        if (a.name in ("snatch", "supply_shortage") and a.targets
+                and g.distance(p, a.targets[0]) > 1 + int(a.name == "supply_shortage" and p.has("duanliang"))):
+            g.notify("invoked", p, skill="qicai")
     if e == "phase":
         ph = d["phase"]
         if ph == "start":
@@ -139,12 +158,14 @@ def event(g, e, p, d):
     if (
         e in ("used", "responded")
         and p.has("jizhi")
-        and category(d["action"].name) == "trick"
-        and d["action"].name not in DELAYED
+        and uses_instant_trick(d["action"])
         and g.invoke(p, "jizhi")
     ):
         g.draw(p, 1)
     if e == "lost" and p.alive:
+        if (p.has("kongcheng") and d["zone"] == "hand" and not p.hand
+                and d.get("last_in_batch", True)):
+            g.notify("invoked", p, skill="kongcheng")
         if (
             p.has("lianying")
             and d["zone"] == "hand"
@@ -164,15 +185,15 @@ def event(g, e, p, d):
                 g.table.remove(c)
                 p.hand.append(c)
     if q and q.alive:
-        if p.has("fankui") and q.cards and g.invoke(p, "fankui"):
-            g.take_from(p, q, p.hand)
+        if p.has("fankui") and q.cards and g.invoke(p, "fankui", target=q):
+            g.take_from(p, q, p.hand, skill="fankui")
         if p.has("ganglie") and g.invoke(p, "ganglie", target=q):
             if p.suit(g.judge(p, "ganglie", lambda c: p.suit(c) != "heart")) != "heart":
                 cost = g.choose(q, "ganglie_discard", combinations(q.hand, 2), True, source=p)
                 if cost:
-                    g.discard_batch(q, cost)
+                    g.discard_batch(q, cost, move_skill="ganglie", move_source=p)
                 else:
-                    g.damage(p, q)
+                    g.damage(p, q, skill="ganglie")
     if p.has("yiji"):
         for _ in range(d["amount"]):
             if g.invoke(p, "yiji"):

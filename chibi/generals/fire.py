@@ -31,25 +31,28 @@ def actions(g, p):
                 yield active(s, q)
 
 
-def activate(g, p, s, ts):
+def activate(g, p, s, ts, cost=None):
     if s not in ("quhu", "tianyi", "qiangxi"):
         return False
     q = ts[0]
     if s == "qiangxi":
-        cost = [
+        weapons = [
             c
             for c in p.cards
             if c.name in WEAPONS
             and (c not in p.equip.values() or g.distance(p, q) <= 1)
         ]
-        c = g.choose(p, s, cost, True)
+        c = g.choose(p, s, weapons, True) if cost is None else next(iter(cost), None)
         if c:
             g.move(p, c, g.discard, reason="discard")
         else:
-            g.lose_hp(p)
-        g.damage(p, q)
+            g.lose_hp(p, skill=s, source=p)
+        g.damage(p, q, skill=s)
     elif s == "tianyi":
-        p.turn["tianyi" if g.pindian(p, q) else "no_slash"] = True
+        if g.pindian(p, q):
+            p.turn["tianyi"] = True
+        else:
+            p.turn["tianyi_lost"] = p.turn["no_slash"] = True
     elif g.pindian(p, q):
         t = g.target(
             p,
@@ -58,13 +61,16 @@ def activate(g, p, s, ts):
             optional=False,
         )
         if t:
-            g.damage(q, t)
+            g.damage(q, t, skill=s)
     else:
-        g.damage(q, p)
+        g.damage(q, p, skill=s)
     return True
 
 
 def event(g, e, p, d):
+    if (e == "phase" and d["phase"] == "discard" and p.has("xueyi")
+            and len(p.hand) > max(0, p.hp) and any(q.kingdom == "qun" for q in g.others(p))):
+        g.notify("invoked", p, skill="xueyi")
     if (
         e == "dying"
         and p.hp <= 0
@@ -77,7 +83,7 @@ def event(g, e, p, d):
         g.clear(p, p.area)
         p.face_up = True
         p.chained = False
-        g.heal(p, min(3, p.max_hp) - p.hp)
+        g.heal(p, min(3, p.max_hp) - p.hp, source=p, skill="niepan")
         g.draw(p, 3)
     if (
         e == "phase"
@@ -93,4 +99,5 @@ def event(g, e, p, d):
         for _ in range(d["amount"]):
             q = g.target(p, "jieming", g.living, friendly=True)
             if q:
+                g.notify("invoked", p, skill="jieming", target=q)
                 g.draw(q, min(5, q.max_hp) - len(q.hand))
