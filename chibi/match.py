@@ -279,7 +279,8 @@ class Match:
             if not ids and optional:
                 self.cost = None
                 return None
-        packet = wire.prompt_packet(self.seconds, seat, prompt, opts, context, self.source, cause)
+        source = self.seats.get(context.get("source"), self.source)
+        packet = wire.prompt_packet(self.seconds, seat, prompt, opts, context, source, cause)
         names = context.get("names", ())
         inbox = queue.Queue(maxsize=16)
         with self.guard:
@@ -395,7 +396,7 @@ class Match:
                 self.pending.pop(seat, None)
         if self.closed.is_set():
             raise MatchClosed()
-        if self.manual(seat) and optional and (names or prompt in ("play", "guicai", "guidao", "axe", "fan")):
+        if self.manual(seat) and optional and (names or prompt in ("play", "guicai", "guidao", "axe", "fan", "ganglie_discard", "liuli")):
             return None
         if not self.manual(seat):
             if prompt != "jizhi":
@@ -486,8 +487,13 @@ class Match:
             self.stats[seat, -2] = p.hp
             self.send(21216, struct.pack("<BbBHI", seat, p.hp, self.seats.get(data.get("source"), NONE),
                                          self.cause, mark | (8 if data.get("chain") else 0)))
-        elif event == "delayed_trick":
+        elif event in ("placed_delayed", "delayed_trick"):
+            # Placement carries the converting skill; judgment carries the trick itself.
             self.source, self.cause = seat, wire.action_spell(data["action"])
+        elif event == "targeted" and data["action"].name in ("savage_assault", "archery_attack"):
+            # Earlier targets can open nested skill windows (e.g. Yiji).
+            self.source = self.seats[data["source"]]
+            self.cause = SPELL[data["action"].name]
         elif event == "show_cards":
             self.cause, self.source = SPELL[data["skill"]], seat
             self.displayed[seat] = (data["skill"], tuple(data["cards"]))
@@ -534,6 +540,8 @@ class Match:
                 if event == "judge_card":
                     self.sync()
                     self.bot_delay(0.5, 0.5)
+                else:
+                    self.bot_delay(1, 1)
         elif event == "pindian_result":
             a, b = data["cards"]
             self.send(21220, wire.option_packet(seat, 9, self.cause, [

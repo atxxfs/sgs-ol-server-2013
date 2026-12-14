@@ -43,6 +43,7 @@ def use(g, p, a):
         c = a.cards[0]
         g.table.remove(c)
         q.delayed[n] = c
+        g.notify("placed_delayed", p, action=a)
         return
     targets = (
         g.order(p)

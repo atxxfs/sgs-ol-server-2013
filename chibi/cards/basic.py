@@ -15,8 +15,11 @@ def use(g, p, a):
         p.turn["drank"] = True
     elif a.name in SLASH:
         p.used["slash"] += 1
-        if p.has("paoxiao") and p.used["slash"] >= 2 and p.phase == "play":
-            g.notify("invoked", p, skill="paoxiao")
+        if p.used["slash"] >= 2 and p.phase == "play":
+            if p.has("paoxiao"):
+                g.notify("invoked", p, skill="paoxiao")
+            if p.wearing("crossbow"):
+                g.notify("invoked", p, skill="crossbow")
         p.used["attacked"] += 1
         bonus = int(p.turn.pop("drank", False)) + int(bool(p.turn.get("luoyi")))
         for q in a.targets:
@@ -39,6 +42,7 @@ def slash(g, p, q, a, bonus=0):
         choice = g.choose(q, "liuli", redirects, True, source=p)
         if choice:
             cost, t = choice
+            g.notify("invoked", q, skill="liuli", cards=(cost,), target=t)
             g.move(q, cost, g.discard, reason="discard")
             q = t
     if g.emit("targeted", q, source=p, action=a).get("cancel") or q.turn.get("zhichi"):

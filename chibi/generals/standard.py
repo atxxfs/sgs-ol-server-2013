@@ -1,4 +1,5 @@
 """General definitions from standard-generals.cpp."""
+from itertools import combinations
 
 GENERALS = [
     ("caocao", "wei", 4, False, False, True, "jianxiong hujia"),
@@ -171,10 +172,11 @@ def event(g, e, p, d):
     if q and q.alive:
         if p.has("fankui") and q.cards and g.invoke(p, "fankui"):
             g.take_from(p, q, p.hand)
-        if p.has("ganglie") and g.invoke(p, "ganglie"):
+        if p.has("ganglie") and g.invoke(p, "ganglie", target=q):
             if p.suit(g.judge(p, "ganglie", lambda c: p.suit(c) != "heart")) != "heart":
-                if len(q.hand) >= 2 and g.invoke(q, "ganglie_discard"):
-                    g.drop(q, 2, q.hand)
+                cost = g.choose(q, "ganglie_discard", combinations(q.hand, 2), True, source=p)
+                if cost:
+                    g.discard_batch(q, cost)
                 else:
                     g.damage(p, q)
     if p.has("yiji"):

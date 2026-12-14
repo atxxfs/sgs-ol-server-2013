@@ -7,7 +7,7 @@ from chibi.cards import tricks
 from chibi.actions import legal_actions
 from chibi.engine import Game
 from chibi.generals import GENERALS
-from chibi.match import DISCARD, HAND, Match
+from chibi.match import DISCARD, HAND, JUDGE, Match
 from chibi.model import Action
 from chibi.wire_ids import GENERAL, PHYSICAL, SPELL
 
@@ -269,7 +269,104 @@ class MatchInteractionTest(unittest.TestCase):
         self.assertEqual([e.spell for e in effects], [SPELL["lightning"], SPELL["guicai"], SPELL["lightning"], SPELL["lightning"]])
         self.assertEqual(effects[1].cards, (wire.card_id(card),))
         self.assertEqual(effects[-1].params, (0, wire.card_id(card)))
-        self.assertEqual(self.delays, [(0.5, 0.5)] * 2)
+        self.assertEqual(self.delays, [(0.5, 0.5), (0.5, 0.5), (1, 1)])
+
+    def test_guose_move_and_judgment_use_distinct_spells(self):
+        self.g.set_general(self.p, "daqiao", full=True)
+        card = next(c for c in self.g.pile if c.suit == "diamond" and c.name == "jink")
+        self.g.pile.remove(card)
+        self.p.hand.append(card)
+        action = next(a for a in legal_actions(self.g, self.p)
+                      if a.skill == "guose" and a.cards == (card,) and a.targets == (self.q,))
+        self.g.play_action(self.p, action)
+        moves = [wire.MOVE.unpack_from(data) for mid, data in self.client.packets if mid == 21209]
+        self.assertEqual([(m[3], m[6], m[7]) for m in moves if m[1] == JUDGE], [(1, 0, SPELL["guose"])])
+        self.assertEqual(self.q.delayed, {"indulgence": card})
+        judge = next(c for c in self.g.pile if c.suit == "spade")
+        self.g.pile.remove(judge)
+        self.g.pile.append(judge)
+        self.g.nullification_window = lambda *args: None
+        tricks.judgments(self.g, self.q)
+        self.assertIn((21220, wire.option_packet(1, 7, SPELL["indulgence"], [1, wire.card_id(judge)])),
+                      self.client.packets)
+        self.assertIn("play", self.q.turn["skip"])
+
+    def test_liuli_prompt_cost_and_redirect(self):
+        self.g.set_general(self.p, "daqiao", full=True)
+        cost = self.give(self.p, "peach")
+        target = self.g.players[-1]
+        effect = wire.spell_packet(0, SPELL["liuli"], GENERAL["daqiao"], [wire.card_id(cost)], [4])
+        def reply(mid, data):
+            if mid == 21217:
+                self.assertEqual(struct.unpack("<IBBBHH", data)[1:], (0, 0, 1, SPELL["slash"], SPELL["liuli"]))
+                self.m.submit(0, 21212, effect)
+        self.client.on_send = reply
+        hp = self.p.hp, target.hp
+        self.g.play_action(self.q, Action("slash", (self.give(self.q, "slash"),), (self.p,)))
+        self.assertEqual(self.client.packets.count((21212, effect)), 1)
+        self.assertEqual(self.g.discard.count(cost), 1)
+        self.assertEqual((self.p.hp, target.hp), (hp[0], hp[1] - 1))
+
+    def test_ganglie_discard_and_cancel(self):
+        self.g.set_general(self.q, "xiahoudun", full=True)
+        for discard in (True, False):
+            hp = self.p.hp
+            paid = [self.give(self.p, n) for n in ("jink", "slash")]
+            judge = next(c for c in self.g.pile if c.suit == "club")
+            self.g.pile.remove(judge)
+            self.g.pile.append(judge)
+            self.client.packets.clear()
+            def reply(mid, data):
+                if mid == 21215:
+                    self.assertEqual(struct.unpack("<IBBBHHI", data)[1:], (0, 0, 1, SPELL["ganglie"], 12, 0))
+                    if discard:
+                        ids = [wire.card_id(c) for c in reversed(paid)]
+                        body = wire.MOVE.pack(HAND, DISCARD, 0, 0, 0, 0, 0, 0, 2, 2) + wire.words(ids)
+                        self.m.submit(0, 21209, body)
+                    else:
+                        self.m.submit(0, 21219, struct.pack("<BH", 0, 2))
+            self.client.on_send = reply
+            self.g.damage(self.p, self.q)
+            effects = [wire.decode(mid, data) for mid, data in self.client.packets if mid == 21212]
+            self.assertEqual([(e.seat, e.spell, e.targets) for e in effects], [(1, SPELL["ganglie"], (0,))])
+            self.assertEqual(self.p.hp, hp if discard else hp - 1)
+            self.assertTrue(all(c in (self.g.discard if discard else self.p.hand) for c in paid))
+
+    def test_crossbow_effect_uses_equipment_id_from_second_slash(self):
+        weapon = self.give(self.p, "crossbow")
+        self.g.play_action(self.p, Action(weapon.name, (weapon,)))
+        self.p.phase = "play"
+        effect = (21212, wire.spell_packet(0, SPELL["crossbow"], wire.card_id(weapon), owner=255))
+        for count, name in enumerate(("slash", "fire_slash", "thunder_slash")):
+            card = self.give(self.p, name)
+            action = next(a for a in legal_actions(self.g, self.p) if a.cards == (card,) and a.targets == (self.q,))
+            self.g.play_action(self.p, action)
+            self.assertEqual(self.client.packets.count(effect), count)
+
+    def test_aoe_after_previous_target_uses_yiji(self):
+        attacker, guojia = self.g.players[-2:]
+        self.g.set_general(guojia, "guojia", full=True)
+        guojia.skills = {"yiji"}
+        self.g.nullification_window = self.m.nullification_window
+        def choose(g, p, prompt, opts, optional, ctx):
+            return True if prompt == "yiji" else None
+        guojia.controller = choose
+        for trick, response, kind in (("savage_assault", "slash", 8), ("archery_attack", "jink", 7)):
+            card = self.give(self.p, response)
+            hp = self.p.hp
+            prompts = []
+            def reply(mid, data):
+                if mid == 21215 and data[4] == 0:
+                    prompts.append(struct.unpack("<IBBBHHI", data)[1:])
+                    self.m.submit(0, 21210, self.use_packet(0, card, 3))
+                elif mid == 21217 and data[4] == 250:
+                    self.m.submit(0, 21219, struct.pack("<BH", 0, 2))
+            self.client.on_send = reply
+            self.g.play_action(attacker, Action(trick, (self.give(attacker, trick),)))
+            self.assertEqual(prompts, [(0, 3, 3, SPELL[trick], kind, 0)])
+            self.assertEqual(self.p.hp, hp)
+            self.assertIn(card, self.g.discard)
+            self.assertEqual(self.m.displayed[4][0], "yiji")
 
     def test_spear_and_axe_accept_reversed_cost_once(self):
         for weapon in ("spear", "axe"):
