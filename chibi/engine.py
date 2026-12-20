@@ -10,6 +10,7 @@ from .actions import legal_actions, responses
 MODES = {"05p": "ZCFFN", "04_1v3": "ZFFF", "08p": "ZCCFFFFN"}
 ROLES = dict(Z="lord", C="loyalist", F="rebel", N="renegade")
 PHASES = ("start", "judge", "draw", "play", "discard", "finish")
+REST_ROUNDS = 6
 
 
 class GameOver(Exception):
@@ -126,7 +127,7 @@ class Game:
         p.max_hp = hp + int(p.role == "lord" and not self.hulao)
         p.hp = p.max_hp if full else min(p.hp, p.max_hp)
 
-    def assign_roles(self, *, double_traitor=False):
+    def assign_roles(self, *, double_traitor=False, fixed_seats=False):
         if (
             self.state != "lobby"
             or len(self.players) != self.capacity
@@ -136,7 +137,13 @@ class Game:
         roles = list(MODES[self.mode])
         if double_traitor and self.mode == "08p":
             roles[roles.index("F")] = "N"
-        self.rng.shuffle(roles)
+        if self.hulao:
+            # Seat zero is always Lu Bu. Randomize all four positions, not
+            # just the leader's seat, so the host can be any league member.
+            if not fixed_seats:
+                self.rng.shuffle(self.players)
+        else:
+            self.rng.shuffle(roles)
         for p, role in zip(self.players, roles):
             p.role = ROLES[role]
         self.lord = next(p for p in self.players if p.role == "lord")
@@ -488,10 +495,12 @@ class Game:
 
     def check_hp(self, p, source):
         if self.hulao and p.general == "shenlvbu1" and p.hp <= 4:
+            self.stage, self.index = 2, 0
+            self.extra.clear()
+            p.face_up, p.chained = True, False
             self.set_general(p, "shenlvbu2", True)
             self.notify("general_chosen", p)
             self.clear(p, p.delayed.values())
-            self.stage, self.index = 2, 0
             raise Transfiguration()
         if p.hp > 0 or p in self.dying or not p.alive:
             return
@@ -535,6 +544,8 @@ class Game:
         if not p.alive:
             return
         p.alive = False
+        if self.hulao:
+            p.hp = 0
         self.notify("killed", p, source=source)
         self.history.append(("death", p.nickname, p.role))
         if p is self.lord:
@@ -551,11 +562,11 @@ class Game:
         self.clear(p, p.area + [c for pile in p.piles.values() for c in pile])
         p.marks.clear()
         if self.hulao:
-            p.hp = 0
-            self.notify("rest", p, remaining=6)
+            self.notify("rest", p, remaining=REST_ROUNDS)
             for q in self.others(self.lord):
-                if self.invoke(q, "draw_1v3"):
+                if self.choose(q, "draw_1v3", (True,), True, target=p):
                     self.draw(q, 1)
+                    self.notify("league_draw", q)
         elif source and source.alive:
             if p.role == "rebel":
                 self.draw(source, 3)
@@ -837,6 +848,21 @@ class Game:
             )
         )
 
+    def reform(self, p):
+        # Recover one HP per missed turn, or draw one card at full HP.
+        # On the next turn the seat rejoins before its normal start phase.
+        remaining = REST_ROUNDS - p.hp - len(p.hand)
+        if remaining > 0:
+            if p.lost:
+                p.hp += 1
+            else:
+                self.draw(p, 1)
+            self.notify("rest", p, remaining=remaining - 1)
+        else:
+            p.alive = p.face_up = True
+            p.chained = False
+            self.notify("rest", p, remaining=0)
+
     def step(self):
         if self.state != "playing":
             raise ValueError("Game is not playing")
@@ -845,23 +871,17 @@ class Game:
         self.current = p
         self.turns += 1
         try:
-            if not p.alive:
-                if self.hulao and p is not self.lord:
-                    if p.hp + len(p.hand) >= 6:
-                        p.alive = p.face_up = True
-                        p.chained = False
-                    elif p.lost:
-                        p.hp += 1
-                    else:
-                        self.draw(p, 1)
-                    self.notify("rest", p, remaining=0 if p.alive else max(1, 6 - p.hp - len(p.hand)))
-            elif not p.face_up:
-                p.face_up = True
-            else:
-                self.take_turn(p)
+            if self.hulao and not p.alive and p is not self.lord:
+                self.reform(p)
+            if p.alive:
+                if p.face_up:
+                    self.take_turn(p)
+                else:
+                    p.face_up = True
         except Transfiguration:
             self.finish_cards(tuple(self.table))
-            self.extra.clear()
+            # Clear the interrupted seat's UI without firing end-of-turn skills.
+            self.notify("turn_end", p)
             return
         except GameOver:
             self.finish_cards(tuple(self.table))

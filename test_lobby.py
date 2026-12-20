@@ -34,8 +34,8 @@ class Client:
         assert actual == mid, (actual, mid)
         return data
 
-    def page(self, mode=1, op=2, target=0, filters=1024):
-        self.send(20401, lobby.PAGE.pack(op, 3, mode, target, filters))
+    def page(self, mode=1, op=2, target=0, filters=1024, section=3):
+        self.send(20401, lobby.PAGE.pack(op, section, mode, target, filters))
         assert self.get(20402) == b"\x01\x00"
         return self.rows()
 
@@ -114,7 +114,7 @@ class LobbyTest(unittest.TestCase):
     def test_ai_rooms_start_at_identity_assignment(self):
         from chibi.generals import GENERALS, standard
 
-        for mode, capacity in lobby.CAPACITY.items():
+        for mode, capacity in ((5, 5), (16, 5), (1, 8), (15, 8)):
             with self.subTest(mode=mode):
                 owner = self.connect()
                 owner.page(mode)
@@ -175,6 +175,90 @@ class LobbyTest(unittest.TestCase):
                 owner.send(20505, struct.pack("<?I", True, 1))
                 self.assertEqual(struct.unpack("<HHI", owner.get(20506)), (1, 1, rid))
                 self.assertEqual(viewer.page(mode), (1, []))
+
+    def test_hulao_lobby_to_result_and_rematch(self):
+        from chibi.generals import standard, wind
+        from chibi.match import Match
+        from chibi.wire_ids import GENERAL
+
+        # Give the real socket writer time to drain its bounded outgoing queue.
+        self.stack.enter_context(patch.object(Match, "delay_seconds", return_value=0.002))
+        owner, viewer = self.connect(), self.connect()
+        self.assertEqual(owner.page(17, section=4), (1, []))
+        owner.send(20501, lobby.CREATE.pack(b"hulao", b"", 15, 4, 4, 0,
+                                          True, False, 0, 1, False, False))
+        ok, rid = struct.unpack_from("<HI", owner.get(20502))
+        self.assertEqual(ok, 1)
+        self.assertEqual(viewer.page(17, section=4), (1, [(rid, 4, 1, b"hulao")]))
+        owner.send(20507, struct.pack("<ii", 1, 0))
+        seats = list(struct.iter_unpack("<I40sBB??", owner.get(20508)[8:]))
+        self.assertEqual([s[3:] for s in seats], [(0, True, False), (1, False, True),
+                                                  (2, False, True), (3, False, True)])
+        self.assertEqual(len({s[0] for s in seats}), 4)
+        rule = lobby.RULE.unpack_from(owner.get(20517), 1)
+        self.assertEqual(rule[3], 1 | 4 | 8)
+        self.assertEqual(owner.get(21205), bytes((4, 0, 0, 0, 1, 1, 2, 1, 3, 1)))
+        room = self.gateway.lobby.rooms[17, 4][rid]
+        pool = {row[0] for pack in (standard, wind) for row in pack.GENERALS}
+        for seed, expected_seat in ((0, 1), (2, 0)):
+            game = room.game
+            self.assertEqual(game.mode, "04_1v3")
+            self.assertEqual(set(game.general_pool), pool)
+            self.assertEqual({c.pack for c in game.pile}, {"standard_cards", "maneuvering"})
+            self.assertNotIn("lightning", {c.name for c in game.pile})
+            game.rng.seed(seed)
+            owner.send(21206, struct.pack("<i", 1))
+            self.assertEqual(owner.get(21207), struct.pack("<i", 1))
+            layout = list(struct.iter_unpack("<IB", owner.get(21208)[1:]))
+            self.assertCountEqual([uid for uid, _ in layout if uid], [s[0] for s in seats])
+            seat = next(i for uid, i in layout if uid == seats[0][0])
+            self.assertEqual(seat, expected_seat)
+            for i in range(4):
+                self.assertEqual(owner.get(21223), bytes((i + 1, i, 1)))
+            self.assertEqual(owner.get(21227), struct.pack("<BBHB", 1, 0, 191, 5))
+            if seat == 0:
+                owner.send(21229, bytes((seat, 2)))
+            draws, selections, waiting = {}, {}, []
+            first = announced = picked = None
+            while True:
+                mid, body = server.read_packet(owner.stream)
+                if mid == 21224:
+                    offers = [x for x, enabled in struct.iter_unpack("<H?", body[7:]) if enabled]
+                    if body[0] == 1:
+                        self.assertEqual(len(offers), 3)
+                        self.assertTrue(set(offers) <= {GENERAL[n] for n in pool})
+                        picked = offers[0]
+                        owner.send(21225, struct.pack("<H", picked))
+                        owner.send(21229, bytes((seat, 2)))
+                    else:
+                        self.assertEqual(body[0], 2)
+                        self.assertEqual(len(offers), 1)
+                        waiting.append(offers[0])
+                elif mid == 21227 and first is None:
+                    _, i, hero, _ = struct.unpack("<BBHB", body)
+                    selections[i] = hero
+                elif mid == 21209 and first is None and body[:2] == bytes((1, 5)):
+                    count, visible = struct.unpack_from("<HH", body, 11)
+                    self.assertEqual(visible, count if body[3] == seat else 0)
+                    draws[body[3]] = count
+                elif mid == 21272:
+                    announced = body
+                elif mid == 21213 and first is None:
+                    first = body
+                elif mid == 21228:
+                    break
+            self.assertEqual(announced, bytes((1,)))
+            self.assertEqual(first, bytes((1, 0)))
+            self.assertEqual(waiting, [i for i in (1, 2, 3) if i != seat])
+            self.assertEqual(selections.get(seat), picked)
+            self.assertEqual(draws, {0: 8, 1: 3, 2: 4, 3: 5})
+            self.assertEqual(selections, {i: GENERAL[game.players[i].general] for i in (1, 2, 3)})
+            self.assertEqual(struct.unpack_from("<BHBB", body),
+                             (4, 0, {"lord": 1, "rebel": 2, "draw": 0}[game.result["side"]], 4))
+            records = list(struct.iter_unpack("<BBBB??hhhBhi", body[5:]))
+            self.assertEqual([r[:3] for r in records], [(i, i + 1, p.alive) for i, p in enumerate(game.players)])
+            owner.get(21205)
+            self.assertIsNot(room.game, game)
 
     def test_play_two_matches_in_same_room(self):
         import time

@@ -16,6 +16,12 @@ INVALID = object()
 NO_SEAT = 255
 
 
+def figure(game, seat):
+    # The league shares one win condition, but PlayerSeatFigures gives
+    # each position its own public identity (LvBu, XianFeng, ZhongJian, DaJiang).
+    return seat + 1 if game.hulao else FIGURES[game.players[seat].role]
+
+
 def words(values):
     return struct.pack(f"<{len(values)}H", *values)
 
@@ -234,7 +240,9 @@ def prompt_packet(seconds, seat, prompt, opts, context, source, cause):
                "fire_attack_cost": "fire_attack", "show": "fire_attack", "accept_zhiba": "zhiba"}
     skill = SPELL.get(context.get("skill"), spell_id(aliases.get(prompt, prompt)) or cause)
     if prompt == "draw_1v3":
-        skill = 0
+        # TableSelfSeatUI uses Param to name the defeated ally.
+        skill, source = 0, target
+        context = dict(context, param=target)
     kind = OPTION_KINDS.get(prompt)
     if prompt == "choose_card":
         kind = 1 if context.get("delayed", context.get("skill") is None) else 2
@@ -277,6 +285,10 @@ def match_reply(mid, reply, prompt, p, opts, optional, seats, cause, response_ta
     if mid == 21219:
         if optional and reply.kind == (1 if prompt == "play" else 2):
             return None
+        return INVALID
+    if prompt == "draw_1v3":
+        if mid == 21220 and reply.kind == 16 and reply.spell == 0:
+            return {(1,): True, (0,): None}.get(reply.params, INVALID)
         return INVALID
     if prompt in ("play", "luanwu", "collateral", "tiaoxin_slash", "blade"):
         from .play_protocol import match_play
@@ -361,7 +373,7 @@ def match_reply(mid, reply, prompt, p, opts, optional, seats, cause, response_ta
             if reply.spell == spell_id(prompt):
                 return {0: None, 1: True}.get(value, INVALID)
             return INVALID
-        expected = {"accept_zhiba": SPELL["zhiba"], "draw_1v3": 0}.get(prompt, spell_id(prompt) or cause)
+        expected = SPELL["zhiba"] if prompt == "accept_zhiba" else spell_id(prompt) or cause
         if reply.spell != expected:
             return INVALID
         if reply.kind == 1 and prompt == "fanjian":
@@ -375,7 +387,7 @@ def match_reply(mid, reply, prompt, p, opts, optional, seats, cause, response_ta
             if prompt in alternatives and value in (0, 1):
                 choice = alternatives[prompt][value]
                 return choice if choice in opts or (optional and choice is None) else INVALID
-            if prompt in ("songwei", "baonue", "wumou_mark", "zhiba_obtain", "accept_zhiba", "draw_1v3") and value in (0, 1):
+            if prompt in ("songwei", "baonue", "wumou_mark", "zhiba_obtain", "accept_zhiba") and value in (0, 1):
                 return True if value else None
         return INVALID
     if mid not in (21209, 21210, 21212):

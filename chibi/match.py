@@ -96,17 +96,19 @@ class Match:
             p.controller = self.choose
         try:
             self.game.start()
-            self.send(21272, bytes((self.seats[self.game.lord],)))
+            self.send(21272, bytes((self.game.index,)))
             result = self.game.run()
             self.sync()
             records = bytearray()
             for p, seat in self.seats.items():
-                self.send(21223, bytes((wire.FIGURES[p.role], seat, 4)))
+                figure = wire.figure(self.game, seat)
+                self.send(21223, bytes((figure, seat, 4)))
                 outcome = 2 if result["side"] == "draw" else int(p.nickname not in result["winners"])
-                records.extend(struct.pack("<BBBB??hhhBhi", seat, wire.FIGURES[p.role],
+                records.extend(struct.pack("<BBBB??hhhBhi", seat, figure,
                                            int(p.alive), outcome, False, False, 0, 0, 0, 0, 0, 0))
             side = {"lord+loyalist": 1, "lord": 1, "rebel": 2, "renegade": 3, "draw": 0}[result["side"]]
-            self.send(21228, struct.pack("<BHBB", 1, 0, side, len(self.seats)) + records)
+            model = 4 if self.game.hulao else 1
+            self.send(21228, struct.pack("<BHBB", model, 0, side, len(self.seats)) + records)
             return result
         finally:
             self.game.observer = None
@@ -348,6 +350,9 @@ class Match:
                 for i, client in self.viewers:
                     if i == seat:
                         client.send(*packet)
+                    elif game.hulao:
+                        # TYPE_WAIT carries the selecting seat in a character slot.
+                        client.send(21224, struct.pack("<BIHH?", 2, self.seconds, 0, seat, True))
                     elif seat == 0 or seat == 1:
                         client.send(21224, struct.pack("<BIH", 2, self.seconds, 0))
             else:
@@ -648,7 +653,9 @@ class Match:
         seat = self.seats[p]
         if event == "general_chosen":
             self.skills.pop(seat, None)
-            if seat == 0:
+            if self.game.hulao or seat == 0:
+                # In 1v3 each reveal closes that seat's timer. Replacing 191
+                # with 192 also loads the new skill bar and BackGroundMusic03.
                 self.send(21227, self.general_packet([p]))
             elif seat in self.clients:
                 self.clients[seat].send(21227, self.general_packet([p]))
@@ -659,7 +666,8 @@ class Match:
                 self.clients[seat].send(21257, self.general_packet([p]))
         elif event == "selected":
             if seat == len(self.seats) - 1:
-                self.send(21227, self.general_packet(self.game.players[1:]))
+                if not self.game.hulao:
+                    self.send(21227, self.general_packet(self.game.players[1:]))
                 self.revealed = True
                 self.send(21209, wire.MOVE.pack(0, SHUFFLE, NONE, NONE, POSITION,
                                                  POSITION, NONE, 0, len(self.positions), 0))
@@ -675,9 +683,17 @@ class Match:
         elif event == "turn_end":
             self.send(21213, bytes((seat, 7)))
         elif event == "killed":
-            self.send(21241, bytes((seat, self.seats.get(data.get("source"), NONE), wire.FIGURES[p.role])))
-        elif event == "rest":
-            self.send(21250, bytes((seat, data["remaining"], p.alive)))
+            self.send(21241, bytes((seat, self.seats.get(data.get("source"), NONE),
+                                    wire.figure(self.game, seat))))
+            if self.game.hulao:
+                self.stats[seat, -2] = 0  # PlayerSeat.Dead sets HP to zero.
+        elif event in ("rest", "league_draw"):
+            # Recovery and bonus draws are independent of the lethal card.
+            self.sync(neutral=True)
+            # PlayerSeat.Relive clears IsDead on *any* zero, even Alive=false.
+            if event == "rest" and (data["remaining"] or p.alive):
+                self.send(21250, bytes((seat, data["remaining"], p.alive)))
+            return
         elif event == "rescue_end":
             for key in list(self.rescue_cards):
                 if key[1] is p:
@@ -862,10 +878,11 @@ class Match:
             client.send(21209, wire.MOVE.pack(src, STACK, owner, NONE, POSITION, POSITION,
                                               owner, SPELL["guhuo"], 1, 0))
 
-    def sync(self, *, move_skill=None, move_source=None):
+    def sync(self, *, move_skill=None, move_source=None, neutral=False):
         if not self.revealed:
             return
         game = self.game
+        source, cause = (NONE, 0) if neutral else (self.source, self.cause)
         groups = defaultdict(list)
 
         def locate(cards, zone, owner):
@@ -893,7 +910,8 @@ class Match:
                 owner = before[1]
                 self.move(before, after, group, source=owner, cause=SPELL[self.displayed[owner][0]])
             else:
-                self.move(before, after, group, source=self.seats.get(move_source), cause=SPELL.get(move_skill))
+                self.move(before, after, group, source=self.seats.get(move_source, source),
+                          cause=SPELL.get(move_skill, cause))
         self.discard_packet = struct.pack("<HH", 0, len(game.discard)) + wire.words(
             [wire.card_id(c) for c in game.discard])
         for p, seat in self.seats.items():
@@ -926,8 +944,8 @@ class Match:
                 if self.stats.get((seat, key), int(key in (8, 9))) != value:
                     self.stats[seat, key] = value
                     if key < 0:
-                        self.send(21216, struct.pack("<BbBHI", seat, value, self.source,
-                                                     self.cause, 32 if key == -1 else 0))
+                        self.send(21216, struct.pack("<BbBHI", seat, value, source,
+                                                     cause, 32 if key == -1 else 0))
                     else:
                         self.send(21218, struct.pack("<BBI", seat, key, value))
             skills = {SPELL[s] for s in p.skills | set(p.turn.get("skills", ())) if s in SPELL}

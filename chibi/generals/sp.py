@@ -30,13 +30,14 @@ def event(g, e, p, d):
             d["amount"] += len({q.kingdom for q in g.living})
     if (e == "used" and p.has("shenji") and "weapon" not in p.equip
             and d["action"].name in SLASH and len(d["action"].targets) > 1):
-        g.notify("invoked", p, skill="shenji")
+        g.notify("invoked", p, skill="shenji", targets=d["action"].targets)
     if e == "phase":
         if d["phase"] == "start":
             if p.has("xiuluo"):
                 while p.delayed:
-                    suits = {p.suit(t) for t in p.delayed.values()}
-                    c = g.choose(p, "xiuluo", [x for x in p.hand if p.suit(x) in suits], True)
+                    # XiuLuo.RequestFlowers uses the most recently placed judgment.
+                    suit = p.suit(next(reversed(p.delayed.values())))
+                    c = g.choose(p, "xiuluo", [x for x in p.hand if p.suit(x) == suit], True)
                     if not c:
                         break
                     g.notify("invoked", p, skill="xiuluo", cards=(c,))

@@ -13,9 +13,11 @@ from chibi import game_protocol
 
 
 # Enabled SectionS entries in config/global/simplified.sgsc, Modes.xml.
-SECTIONS = {5: (3, 4), 16: (3,), 1: (3, 4, 5), 15: (3, 4, 5, 6)}
-CAPACITY = {5: 5, 16: 5, 1: 8, 15: 8}
-FIGURES = {"lord": 1, "loyalist": 2, "rebel": 3, "renegade": 4}
+HULAO = 17
+HULAO_EXPANSION = 1 | 4 | 8  # ExpansionType.NORMAL, FENG, JUN
+SECTIONS = {5: (3, 4), 16: (3,), 1: (3, 4, 5), 15: (3, 4, 5, 6), HULAO: (4,)}
+CAPACITY = {5: 5, 16: 5, 1: 8, 15: 8, HULAO: 4}
+FIGURES = game_protocol.FIGURES
 PAGE_SIZE = 20
 WAITING, GAMING, SHOW_ALL = 256, 512, 1024
 PAGE = struct.Struct("<iiiII")
@@ -103,6 +105,14 @@ class Room:
     match: Match | None = None
 
     def __post_init__(self):
+        if self.channel[0] == HULAO:
+            self.expansion = HULAO_EXPANSION
+            self.double_traitor = False
+            self.minimum = self.capacity
+            self.game = Game("04_1v3")
+            # The Flash room distinguishes the EX mini-pack from NORMAL.
+            self.game.pile = [c for c in self.game.pile if c.pack in ("standard_cards", "maneuvering")]
+            return
         ruleset = "standard" if self.channel[0] in (1, 5) else "military"
         self.game = Game(f"{self.capacity:02}p", ruleset=ruleset)
 
@@ -395,6 +405,8 @@ class Lobby:
             result = 3
         else:
             name, password = field_text(name), field_text(password)
+            if r.game.hulao:
+                expansion, double = HULAO_EXPANSION, False
             r.name, r.password, r.expansion = name, password, expansion
             r.seat_mode, r.seconds, r.double_traitor = mode, seconds, double
             r.allow_view, r.mute, r.min_level, r.max_level = view, mute, minimum, maximum
@@ -447,7 +459,7 @@ class Lobby:
         else:
             result = 1
             r.game.ready(r.game.players[p.seat])
-            r.game.assign_roles(double_traitor=r.double_traitor)
+            r.game.assign_roles(double_traitor=r.double_traitor, fixed_seats=r.seat_mode == 2)
             by_name = {u.account.nickname: u for u in r.seats.values()}
             r.seats = {i: by_name[m.nickname] for i, m in enumerate(r.game.players)}
             for seat, u in r.seats.items():
@@ -461,8 +473,8 @@ class Lobby:
             for u in r.humans():
                 u.send(21208, layout)
                 for seat, member in enumerate(r.game.players):
-                    if member.role == "lord" or seat == u.seat:
-                        u.send(21223, bytes((FIGURES[member.role], seat, 1)))
+                    if r.game.hulao or member.role == "lord" or seat == u.seat:
+                        u.send(21223, bytes((game_protocol.figure(r.game, seat), seat, 1)))
             self.changed(r.channel)
             r.match = Match(r.game, {u.seat: u for u in r.humans()}, r.seconds)
             threading.Thread(target=self.run_match, args=(r, r.match),
